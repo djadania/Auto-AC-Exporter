@@ -1,0 +1,26 @@
+Sounds a car makes that are not its engine.
+
+Built by tools/buildsounds.py - change it there rather than editing these files, so the
+settings stay the record of how they were made.
+
+skid.wav
+    BigSoundBank "Screeching tires 2", CC0 - public domain, no attribution required,
+    redistribution allowed. https://bigsoundbank.com/
+
+    Resampled to 44.1 kHz, high-passed at 150 Hz, cut to a seamless loop of
+    1.5 s.
+
+    The high-pass matters and so does not overdoing it: 63 per cent of the original's energy
+    sits below 200 Hz, which is largely engine and road rumble - but cutting all of it takes
+    the body out of the tyre and leaves a whistle. This take was chosen over the others
+    because it is the lowest pitched of the four.
+
+wind.wav
+    A blend of BigSoundBank "WINDDsgn_Wind" (CC0, same terms) and generated noise.
+
+    The recording is the body: it carries the slow variation that makes real airflow sound
+    real. It is designed weather wind though, and has almost nothing above 2 kHz - where air
+    rush over a car actually lives. Above 1400 Hz, 28 per cent
+    generated noise supplies that.
+
+Nothing here is Kunos content, and nothing here needs attributing.

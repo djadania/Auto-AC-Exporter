@@ -1,0 +1,3 @@
+# Keep every file byte-for-byte as it is on disk. The Lua resource is LF and the DLL
+# embeds it verbatim, so line-ending conversion must not touch it.
+* -text

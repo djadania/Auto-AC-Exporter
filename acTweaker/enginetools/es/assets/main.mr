@@ -1,0 +1,4 @@
+import "engine_sim.mr"
+
+// Nothing staged yet. acTweaker rewrites this file whenever it stages a car,
+// importing exactly that one engine - each engine defines its own main node.
