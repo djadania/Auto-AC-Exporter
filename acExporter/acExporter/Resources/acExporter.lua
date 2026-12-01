@@ -7022,6 +7022,15 @@ function CACExporter.BuildSuspensionsIni(CarCalculator)
 	local frontSuspType = SuspensionType(frontSuspName)
 	local rearSuspType = SuspensionType(rearSuspName)
 
+	--AC HAS NO FRONT SOLID AXLE. Its AXLE type is rear-only (it cannot steer), and a [FRONT]
+	--TYPE=AXLE stops the car loading at all: "Cannot create suspension type: AXLE for wheel:0",
+	--reported by a player on a truck within a day of the 0.2.0 release - not one export here had
+	--ever had a solid front axle. Written as DWB, the same independent approximation every
+	--front axle got before AXLE existed here; the rear keeps its real axle.
+	if frontSuspType == "AXLE" then
+		frontSuspType = "DWB"
+	end
+
 	local TrimInfo = Sub(Sub(CarCalculator, "CarInfo"), "TrimInfo")
 	local SuspensionDetails = Sub(TrimInfo, "SuspensionDetails")
 

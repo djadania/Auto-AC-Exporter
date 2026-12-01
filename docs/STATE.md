@@ -19,6 +19,23 @@ was prepared, what ships, and how to make the next release is in `docs/RELEASE.m
 - Fixes land on `main` as before. They reach players only with a NEW release (new version via
   `tools/set_version.py`, new zip, new tag) - the v0.2.0 zip and tag never change.
 - README or doc fixes can go public between releases (`make_public_commit.py -m`, RELEASE.md 9).
+- **Fixed on `main` since 0.2.0, waiting for 0.2.1** (86f97b0):
+  - Custom image paints are image x colour - CONFIRMED in AC 2026-12-01 on the FoxWorks
+    Aerovulpis (body built from fixtures, white image + blue base; came out grey before).
+  - A solid FRONT axle is written as DWB - a player's truck would not load ("Cannot create
+    suspension type: AXLE for wheel:0"; AC's AXLE is rear-only). Not yet seen in game.
+  - Not a bug: hot pressures ~3 psi over PRESSURE_IDEAL at optimal temp. AC is ideal-gas on
+    absolute pressure, and the Kunos semi-slick medians (27 cold, ideal +5) do the same. Offered
+    to the user: default cold pressure chosen to hit ideal when warm - undecided.
+  - Rebuilt textures (diffuse and normal maps, 256x256 and up) are written as DXT5 instead of
+    raw RGBA - `BuildDdsBc3` in Kn5Writer.cpp, checked by `tools/test_bc3.py` (compiles the
+    encoder alone, decodes its output; worst real texture 36.8 dB). Expected saving 20-110 MB
+    per car (rebuilt RGBA was the biggest part of most kn5s). CONFIRMED in AC 2026-12-01 on the
+    Aerovulpis: 433 -> 321.5 MB (textures 150 -> 39 MB), colour right, mask edges clean. Still
+    worth a look on a decal/lettering-heavy car for small text.
+  - The Aerovulpis's other ~280 MB is real geometry: 4.1M triangles, doubled to 8.1M by
+    two-sided back copies. Its panels are open sheets, so no back copy can be dropped (measured:
+    0% in sealed pieces). That one is the car's design - Mesh Detail 3-4 or Two-sided off.
 - Not yet seen with players' setups: the installer on other machines, acTweaker.exe's jobs
   beyond its self-test (clicked through by nobody yet), CSP builds other than 0.3.0-preview736.
 

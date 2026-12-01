@@ -5186,16 +5186,11 @@ namespace
 	//
 	//DXT5 keeps the alpha in its own block, so it costs twice DXT1 and is not open to
 	//interpretation.
-	bool BuildDdsBc3Flat(std::vector<unsigned char>& out,
-		unsigned char r, unsigned char g, unsigned char b,
-		const std::vector<unsigned char>& mask, unsigned int width, unsigned int height,
-		unsigned char threshold, unsigned char solid = 255)
+	//One colour as a BC1/BC3 colour block that decodes back to it - see the note inside.
+	//Endpoint 0 always the larger, with the palette index to fill all sixteen texels with.
+	void FitFlatColour565(unsigned char r, unsigned char g, unsigned char b,
+		unsigned short& end0Out, unsigned short& end1Out, unsigned char& indexOut)
 	{
-		if (width == 0 || height == 0 || mask.size() < (size_t)width * height)
-		{
-			return false;
-		}
-
 		//THE FLAT COLOUR, ENCODED SO IT DECODES BACK TO ITSELF - NOT TRUNCATED TO 565.
 		//
 		//Reported 2026-09-13 as matte black plastic coming out GREEN. Dropping the low bits gave
@@ -5285,6 +5280,26 @@ namespace
 			paletteIndex = 0;
 		}
 
+		end0Out = end0;
+		end1Out = end1;
+		indexOut = paletteIndex;
+	}
+
+
+	bool BuildDdsBc3Flat(std::vector<unsigned char>& out,
+		unsigned char r, unsigned char g, unsigned char b,
+		const std::vector<unsigned char>& mask, unsigned int width, unsigned int height,
+		unsigned char threshold, unsigned char solid = 255)
+	{
+		if (width == 0 || height == 0 || mask.size() < (size_t)width * height)
+		{
+			return false;
+		}
+
+		unsigned short end0 = 0, end1 = 0;
+		unsigned char paletteIndex = 0;
+		FitFlatColour565(r, g, b, end0, end1, paletteIndex);
+
 		//Sixteen copies of the chosen index, two bits each
 		const unsigned int indexBits = paletteIndex * 0x55555555u;
 
@@ -5349,6 +5364,389 @@ namespace
 		}
 
 		return true;
+	}
+
+
+	//Expands a 565 colour exactly as a BC decoder does.
+	void Expand565(unsigned short c, int rgb[3])
+	{
+		const int r5 = (c >> 11) & 31, g6 = (c >> 5) & 63, b5 = c & 31;
+		rgb[0] = (r5 << 3) | (r5 >> 2);
+		rgb[1] = (g6 << 2) | (g6 >> 4);
+		rgb[2] = (b5 << 3) | (b5 >> 2);
+	}
+
+
+	unsigned short Quantise565(float r, float g, float b)
+	{
+		auto q = [](float v, int levels) -> int {
+			const int x = (int)(v * levels / 255.0f + 0.5f);
+			return x < 0 ? 0 : x > levels ? levels : x;
+		};
+		return (unsigned short)((q(r, 31) << 11) | (q(g, 63) << 5) | q(b, 31));
+	}
+
+
+	//Picks each texel's nearest palette entry; returns the summed squared error.
+	int AssignColourIndices(const int texels[16][3], const bool counts[16],
+		unsigned short end0, unsigned short end1, unsigned int& bits)
+	{
+		int p[4][3];
+		Expand565(end0, p[0]);
+		Expand565(end1, p[1]);
+
+		for (int c = 0; c < 3; c++)
+		{
+			p[2][c] = (2 * p[0][c] + p[1][c]) / 3;
+			p[3][c] = (p[0][c] + 2 * p[1][c]) / 3;
+		}
+
+		bits = 0;
+		int total = 0;
+
+		for (int t = 0; t < 16; t++)
+		{
+			int best = 1 << 30, bestIndex = 0;
+
+			for (int k = 0; k < 4; k++)
+			{
+				const int dr = texels[t][0] - p[k][0];
+				const int dg = texels[t][1] - p[k][1];
+				const int db = texels[t][2] - p[k][2];
+				const int d = dr * dr + dg * dg + db * db;
+
+				if (d < best)
+				{
+					best = d;
+					bestIndex = k;
+				}
+			}
+
+			bits |= (unsigned int)bestIndex << (t * 2);
+
+			if (counts[t])
+			{
+				total += best;
+			}
+		}
+
+		return total;
+	}
+
+
+	//ANY RGBA IMAGE AS DXT5 - a quarter of its uncompressed size.
+	//
+	//Every texture this exporter rebuilt went out as raw RGBA, four bytes a texel: a masked
+	//decal, a tinted image paint, a baked grain. Automation's own blocks pass through
+	//compressed only while nothing touches the pixels. Measured 2026-12-01 across fifteen
+	//exports, rebuilt RGBA was the largest single part of most model files - 175 of 256 MB on
+	//one car - and the FoxWorks Aerovulpis carried seventeen 1920x1080 image paints at 8 MB
+	//each. Kunos ships nearly everything as DXT1/DXT5, so this is the format AC is built for.
+	//
+	//Per 4x4 block: alpha as BC3's eight-level ramp between the block's own extremes, which
+	//keeps a cutout's edge within a fourteenth of the step; colour fitted along the block's
+	//principal axis and refined once by least squares - the approach of the common open
+	//encoders. Texels that the alpha test will discard do not get a say in the colour, so a
+	//cut edge does not drag its neighbours' colour toward whatever sat under the hole. A block
+	//of one colour - every texel of a tinted plain image - is fitted exactly, as the flat
+	//writer does, so a flat paint stays its colour rather than drifting a 565 step.
+	bool BuildDdsBc3(std::vector<unsigned char>& out,
+		const std::vector<unsigned char>& rgba, unsigned int width, unsigned int height)
+	{
+		if (width == 0 || height == 0 || rgba.size() < (size_t)width * height * 4)
+		{
+			return false;
+		}
+
+		const unsigned int blocksX = (width + 3) / 4;
+		const unsigned int blocksY = (height + 3) / 4;
+
+		out.clear();
+		out.reserve(128 + (size_t)blocksX * blocksY * 16);
+
+		BuildDdsHeader(out, width, height, "DXT5", (unsigned int)((size_t)blocksX * blocksY * 16));
+
+		for (unsigned int by = 0; by < blocksY; by++)
+		{
+			for (unsigned int bx = 0; bx < blocksX; bx++)
+			{
+				int texels[16][3];
+				int alphas[16];
+				bool counts[16];
+
+				int aMin = 255, aMax = 0;
+
+				for (int t = 0; t < 16; t++)
+				{
+					//Past the edge, repeat the last row or column
+					unsigned int x = bx * 4 + (t % 4);
+					unsigned int y = by * 4 + (t / 4);
+					if (x >= width) x = width - 1;
+					if (y >= height) y = height - 1;
+
+					const size_t s = ((size_t)y * width + x) * 4;
+
+					texels[t][0] = rgba[s + 0];
+					texels[t][1] = rgba[s + 1];
+					texels[t][2] = rgba[s + 2];
+					alphas[t] = rgba[s + 3];
+
+					if (alphas[t] < aMin) aMin = alphas[t];
+					if (alphas[t] > aMax) aMax = alphas[t];
+				}
+
+				//--- alpha ---
+				out.push_back((unsigned char)aMax);
+				out.push_back((unsigned char)aMin);
+
+				{
+					unsigned long long bits = 0;
+
+					if (aMax > aMin)
+					{
+						//Eight-value mode: index 0 = aMax, 1 = aMin, 2..7 the six between
+						int level[8];
+						level[0] = aMax;
+						level[1] = aMin;
+
+						for (int k = 1; k <= 6; k++)
+						{
+							level[k + 1] = ((7 - k) * aMax + k * aMin) / 7;
+						}
+
+						for (int t = 0; t < 16; t++)
+						{
+							int best = 1 << 30, bestIndex = 0;
+
+							for (int k = 0; k < 8; k++)
+							{
+								const int d = alphas[t] > level[k] ? alphas[t] - level[k] : level[k] - alphas[t];
+
+								if (d < best)
+								{
+									best = d;
+									bestIndex = k;
+								}
+							}
+
+							bits |= (unsigned long long)bestIndex << (t * 3);
+						}
+					}
+
+					for (int k = 0; k < 6; k++)
+					{
+						out.push_back((unsigned char)((bits >> (k * 8)) & 0xFF));
+					}
+				}
+
+				//--- colour ---
+				int counted = 0;
+
+				for (int t = 0; t < 16; t++)
+				{
+					counts[t] = alphas[t] >= 85;
+					if (counts[t]) counted++;
+				}
+
+				//A block the alpha test throws away entirely: any colour will do, but fit it
+				//to all sixteen so a blended edge still has something sensible under it
+				if (counted == 0)
+				{
+					for (int t = 0; t < 16; t++) counts[t] = true;
+					counted = 16;
+				}
+
+				bool flat = true;
+				int first = -1;
+
+				for (int t = 0; t < 16 && flat; t++)
+				{
+					if (!counts[t]) continue;
+					if (first < 0) { first = t; continue; }
+
+					if (texels[t][0] != texels[first][0] || texels[t][1] != texels[first][1]
+						|| texels[t][2] != texels[first][2])
+					{
+						flat = false;
+					}
+				}
+
+				unsigned short end0 = 0, end1 = 0;
+				unsigned int colourBits = 0;
+
+				if (flat)
+				{
+					unsigned char index = 0;
+					FitFlatColour565((unsigned char)texels[first][0], (unsigned char)texels[first][1],
+						(unsigned char)texels[first][2], end0, end1, index);
+
+					//Every texel - the discarded ones too - on the one entry
+					colourBits = index * 0x55555555u;
+				}
+				else
+				{
+					//Principal axis of the counted texels, by power iteration
+					float mean[3] = { 0, 0, 0 };
+
+					for (int t = 0; t < 16; t++)
+					{
+						if (!counts[t]) continue;
+						for (int c = 0; c < 3; c++) mean[c] += (float)texels[t][c];
+					}
+
+					for (int c = 0; c < 3; c++) mean[c] /= (float)counted;
+
+					float cov[6] = { 0, 0, 0, 0, 0, 0 };
+
+					for (int t = 0; t < 16; t++)
+					{
+						if (!counts[t]) continue;
+						const float r = texels[t][0] - mean[0];
+						const float g = texels[t][1] - mean[1];
+						const float b = texels[t][2] - mean[2];
+						cov[0] += r * r; cov[1] += r * g; cov[2] += r * b;
+						cov[3] += g * g; cov[4] += g * b; cov[5] += b * b;
+					}
+
+					float axis[3] = { 1.0f, 1.0f, 1.0f };
+
+					for (int iteration = 0; iteration < 8; iteration++)
+					{
+						const float x = cov[0] * axis[0] + cov[1] * axis[1] + cov[2] * axis[2];
+						const float y = cov[1] * axis[0] + cov[3] * axis[1] + cov[4] * axis[2];
+						const float z = cov[2] * axis[0] + cov[4] * axis[1] + cov[5] * axis[2];
+						const float length = sqrtf(x * x + y * y + z * z);
+
+						if (length < 1e-6f)
+						{
+							break;
+						}
+
+						axis[0] = x / length; axis[1] = y / length; axis[2] = z / length;
+					}
+
+					float lo = 1e30f, hi = -1e30f;
+
+					for (int t = 0; t < 16; t++)
+					{
+						if (!counts[t]) continue;
+						const float d = (texels[t][0] - mean[0]) * axis[0]
+							+ (texels[t][1] - mean[1]) * axis[1] + (texels[t][2] - mean[2]) * axis[2];
+						if (d < lo) lo = d;
+						if (d > hi) hi = d;
+					}
+
+					float a[3], b[3];
+
+					for (int c = 0; c < 3; c++)
+					{
+						a[c] = mean[c] + axis[c] * hi;
+						b[c] = mean[c] + axis[c] * lo;
+					}
+
+					end0 = Quantise565(a[0], a[1], a[2]);
+					end1 = Quantise565(b[0], b[1], b[2]);
+
+					if (end0 < end1)
+					{
+						const unsigned short swap = end0; end0 = end1; end1 = swap;
+					}
+
+					int error = AssignColourIndices(texels, counts, end0, end1, colourBits);
+
+					//One least-squares pass: the endpoints that best fit the indices just chosen
+					if (end0 != end1)
+					{
+						static const float weight0[4] = { 1.0f, 0.0f, 2.0f / 3.0f, 1.0f / 3.0f };
+
+						float aa = 0, bb = 0, ab = 0;
+						float ax[3] = { 0, 0, 0 }, bx3[3] = { 0, 0, 0 };
+
+						for (int t = 0; t < 16; t++)
+						{
+							if (!counts[t]) continue;
+							const float w0 = weight0[(colourBits >> (t * 2)) & 3];
+							const float w1 = 1.0f - w0;
+							aa += w0 * w0; bb += w1 * w1; ab += w0 * w1;
+
+							for (int c = 0; c < 3; c++)
+							{
+								ax[c] += w0 * texels[t][c];
+								bx3[c] += w1 * texels[t][c];
+							}
+						}
+
+						const float det = aa * bb - ab * ab;
+
+						if (fabsf(det) > 1e-6f)
+						{
+							float n0[3], n1[3];
+
+							for (int c = 0; c < 3; c++)
+							{
+								n0[c] = (ax[c] * bb - bx3[c] * ab) / det;
+								n1[c] = (bx3[c] * aa - ax[c] * ab) / det;
+							}
+
+							unsigned short r0 = Quantise565(n0[0], n0[1], n0[2]);
+							unsigned short r1 = Quantise565(n1[0], n1[1], n1[2]);
+
+							if (r0 < r1)
+							{
+								const unsigned short swap = r0; r0 = r1; r1 = swap;
+							}
+
+							if (r0 != r1)
+							{
+								unsigned int refinedBits = 0;
+								const int refinedError = AssignColourIndices(texels, counts, r0, r1, refinedBits);
+
+								if (refinedError < error)
+								{
+									end0 = r0; end1 = r1; colourBits = refinedBits; error = refinedError;
+								}
+							}
+						}
+					}
+
+					//Equal endpoints after quantising: only entry 0 is that colour
+					if (end0 == end1)
+					{
+						colourBits = 0;
+					}
+				}
+
+				out.push_back((unsigned char)(end0 & 0xFF));
+				out.push_back((unsigned char)(end0 >> 8));
+				out.push_back((unsigned char)(end1 & 0xFF));
+				out.push_back((unsigned char)(end1 >> 8));
+
+				out.push_back((unsigned char)(colourBits & 0xFF));
+				out.push_back((unsigned char)((colourBits >> 8) & 0xFF));
+				out.push_back((unsigned char)((colourBits >> 16) & 0xFF));
+				out.push_back((unsigned char)((colourBits >> 24) & 0xFF));
+			}
+		}
+
+		return true;
+	}
+
+
+	//Big enough to be worth compressing. Below this the bytes do not matter, and small
+	//textures are where the few that carry fine text - dials, plates - tend to sit.
+	bool WorthCompressing(unsigned int width, unsigned int height)
+	{
+		return (unsigned long long)width * height >= 256ull * 256ull;
+	}
+
+
+	//A rebuilt colour texture: DXT5 when it is big enough to matter, raw RGBA otherwise.
+	bool BuildDdsImage(std::vector<unsigned char>& out,
+		const std::vector<unsigned char>& rgba, unsigned int width, unsigned int height)
+	{
+		return WorthCompressing(width, height)
+			? BuildDdsBc3(out, rgba, width, height)
+			: BuildDdsUncompressed(out, rgba, width, height);
 	}
 
 
@@ -6152,6 +6550,39 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 				}
 			}
 
+			//A CUSTOM IMAGE PAINT IS ITS PICTURE TIMES ITS COLOUR.
+			//
+			//Automation's "custom image" paint carries an image, a mask and a base colour, and
+			//draws the image MULTIPLIED by that colour. The mask makes it artwork above, so it
+			//skipped the grain pass and shipped the bare image with the colour dropped. On most
+			//cars that went unnoticed - the base colour was white, so the image was the answer.
+			//Reported 2026-12-01 on the FoxWorks Aerovulpis: a body built entirely of fixtures,
+			//shaped by masks over a PLAIN WHITE image, with the colour in the base - 35 materials
+			//tinted 0265BD over a map averaging FFFFFF, and the whole car came out white-grey in AC
+			//where Automation draws it blue. Multiplied, not normalised: a picture keeps its own
+			//colours under a white base, and a white picture becomes the base colour.
+			if (model.materials[i].name.find("Custom_Image") != std::string::npos
+				&& !(model.materials[i].r > 250 && model.materials[i].g > 250 && model.materials[i].b > 250))
+			{
+				const float mr = model.materials[i].r / 255.0f;
+				const float mg = model.materials[i].g / 255.0f;
+				const float mb = model.materials[i].b / 255.0f;
+
+				for (size_t q = 0; q + 3 < diffuse.size(); q += 4)
+				{
+					diffuse[q + 0] = (unsigned char)((float)diffuse[q + 0] * mr + 0.5f);
+					diffuse[q + 1] = (unsigned char)((float)diffuse[q + 1] * mg + 0.5f);
+					diffuse[q + 2] = (unsigned char)((float)diffuse[q + 2] * mb + 0.5f);
+				}
+
+				diffuseTinted = true;
+
+				char note[48];
+				sprintf_s(note, "|image x %02X%02X%02X",
+					model.materials[i].r, model.materials[i].g, model.materials[i].b);
+				strncat_s(model.materials[i].diffuseNote, note, _TRUNCATE);
+			}
+
 			//Blend the map toward the flat tint by however much Automation asks for.
 			//
 			//These maps are frequently a fine grain meant to sit a few percent over the
@@ -6657,7 +7088,7 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 				//every texture in the car would grow the model by a third for no gain.
 				built = strcmp(ShadeClassOf(model.materials[i]), "carbon") == 0
 					? BuildDdsMipped(textures[i], diffuse, diffuseWidth, diffuseHeight)
-					: BuildDdsUncompressed(textures[i], diffuse, diffuseWidth, diffuseHeight);
+					: BuildDdsImage(textures[i], diffuse, diffuseWidth, diffuseHeight);
 			}
 
 			if (built && strcmp(model.materials[i].maskSource, "diffuse") == 0)
@@ -6690,7 +7121,7 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 				}
 			}
 
-			built = BuildDdsUncompressed(textures[i], combined, diffuseWidth, diffuseHeight);
+			built = BuildDdsImage(textures[i], combined, diffuseWidth, diffuseHeight);
 
 			if (built)
 			{
@@ -6834,7 +7265,7 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 				//model by about a third for no gain - the same trade section 1 makes.
 				built = strcmp(ShadeClassOf(model.materials[i]), "carbon") == 0
 					? BuildDdsMipped(textures[i], baked, bakeW, bakeH)
-					: BuildDdsUncompressed(textures[i], baked, bakeW, bakeH);
+					: BuildDdsImage(textures[i], baked, bakeW, bakeH);
 
 				if (built)
 				{
@@ -7120,7 +7551,7 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 				unsigned int bakeW = 512, bakeH = 512;
 
 				//1024 rather than the diffuse's 2048: relief is lower contrast than colour, and
-				//these are uncompressed, so the ceiling is what keeps a car of them affordable.
+				//these used to ship uncompressed; the ceiling still keeps a car of them affordable.
 				StampBakeSize(model, (int)i, pw, ph, 1024, bakeW, bakeH);
 
 				const std::vector<unsigned char> solid(4, 255);
@@ -7130,7 +7561,7 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 					model.materials[i].cropU0, model.materials[i].cropV0,
 					model.materials[i].cropU1, model.materials[i].cropV1,
 					baked, bakeW, bakeH)
-					&& BuildDdsUncompressed(normals[i], baked, bakeW, bakeH))
+					&& BuildDdsImage(normals[i], baked, bakeW, bakeH))
 				{
 					//Its own copy, because the bake is in this material's own patch
 					normalOwner[i] = (int)i;
@@ -7184,7 +7615,7 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 				ScaleNormalRelief(pixels, model.materials[i].normalStrength);
 			}
 
-			if (BuildDdsUncompressed(normals[i], pixels, nw, nh))
+			if (BuildDdsImage(normals[i], pixels, nw, nh))
 			{
 				normalOwner[i] = (int)i;
 			}
