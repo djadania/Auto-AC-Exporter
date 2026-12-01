@@ -184,6 +184,11 @@ here. Ask the beta testers which CSP they ran - any public build that worked set
 - **Install route:** Install.bat / install.ps1 kept (the user weighed it: a readable script beats
   an unsigned installer exe), with the manual three-folder copy documented beside it.
 
+**0.2.1 - 2026-12-01.** Public commit `7a1795d`, tag `v0.2.1`. Zip `acExporter-0.2.1.zip`,
+16,534,293 bytes, SHA-256 `1ea0d21408e9ddf78010163e4c4f64200db55c3c899ae3c0e92a86661bd306ac`.
+Fixes: custom image paint colour, solid front axle (AC's AXLE is rear-only), rebuilt textures
+as DXT5 (roughly a quarter of their old size). See STATE.md.
+
 **Publishing a change between releases** (README, docs):
 
 ```

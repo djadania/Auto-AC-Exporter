@@ -19,7 +19,7 @@ was prepared, what ships, and how to make the next release is in `docs/RELEASE.m
 - Fixes land on `main` as before. They reach players only with a NEW release (new version via
   `tools/set_version.py`, new zip, new tag) - the v0.2.0 zip and tag never change.
 - README or doc fixes can go public between releases (`make_public_commit.py -m`, RELEASE.md 9).
-- **Fixed on `main` since 0.2.0, waiting for 0.2.1** (86f97b0):
+- **0.2.1 (2026-12-01, tag `v0.2.1` = public `7a1795d`)** carries these fixes:
   - Custom image paints are image x colour - CONFIRMED in AC 2026-12-01 on the FoxWorks
     Aerovulpis (body built from fixtures, white image + blue base; came out grey before).
   - A solid FRONT axle is written as DWB - a player's truck would not load ("Cannot create
