@@ -160,7 +160,39 @@ DWrite text (both function spellings handled), the extra light sections and rain
 SDK's own version notes cover none of the functions used, so no exact minimum can be derived
 here. Ask the beta testers which CSP they ran - any public build that worked sets the floor.
 
-## 7. Not started
+## 7. What was left - mostly done by the release
 
-Guide and README (drafts, for the user to rewrite); requirements list (Automation SDK interface 29,
-minimum CSP version, Python 3 for acTweaker); a closed beta with a few of the people asking.
+- README: a player README (what you get, requirements, install, exporting, sharing, limitations,
+  credits) went up right after the release, as its own commit. Still a first version, to polish.
+- Requirements: CSP 0.3.0-preview736 is stated as "tested on"; no minimum found yet (ask the
+  testers). Python is no longer one - acTweaker ships as acTweaker.exe.
+- Closed beta: done by the user with a few people before the release.
+- Open: the full guide (GUIDE-DRAFT.md is the raw material); install notes inside the zip
+  (`docs/release/` is still empty, so the zip has none - the README and release notes carry them).
+
+## 9. RELEASED - 0.2.0 on 2026-11-30
+
+- **Repository:** https://github.com/djadania/Auto-AC-Exporter (public). Local remote name
+  `public-repo`; built on the local `public` branch.
+- **Commits there:** `9e201b3` "acExporter 0.2.0" (tag `v0.2.0`, the zip's code), then `7098d86`
+  "README for players". The tag stays on `9e201b3`.
+- **Release:** https://github.com/djadania/Auto-AC-Exporter/releases/tag/v0.2.0, "Version 0.2.0",
+  marked Latest (not pre-release). Asset `acExporter-0.2.0.zip`, 16,528,419 bytes, SHA-256
+  `865afbcd532ca97b1d58e0bfb48be2f76152566f9ccf84cf67ae97ade6a74cff` (quoted in the notes).
+  The notes cover requirements, Install.bat as optional, SmartScreen, the manual route via the
+  README, and the sharing rule. Bug reports go to GitHub Issues with `geometry_report.txt`.
+- **Install route:** Install.bat / install.ps1 kept (the user weighed it: a readable script beats
+  an unsigned installer exe), with the manual three-folder copy documented beside it.
+
+**Publishing a change between releases** (README, docs):
+
+```
+python tools/make_public_commit.py -m "what changed"
+git push public-repo public:main
+```
+
+**The next release:** fix on `main` -> `python tools/set_version.py 0.2.1` (or 0.3.0) ->
+`python tools/make_release.py` (builds, self-tests acTweaker.exe, writes `dist/`) ->
+`python tools/make_public_commit.py` (tags the new version) ->
+`git push public-repo public:main v0.2.1` -> a GitHub release on that tag with the zip attached.
+Never delete or rebuild the `public` branch now that it is pushed, and never move a published tag.

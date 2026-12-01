@@ -6,6 +6,24 @@ it at the end of a session rather than trusting it to stay true.
 
 ---
 
+## RELEASED: 0.2.0 is public (2026-11-30)
+
+The exporter is out: https://github.com/djadania/Auto-AC-Exporter, release `v0.2.0` with
+`acExporter-0.2.0.zip` (the plugin DLLs, the two in-game apps, acTweaker.exe with Python inside
+it, Install.bat / Uninstall.bat, LICENSE and LICENSES/). Licence GPL-3.0. Everything about how it
+was prepared, what ships, and how to make the next release is in `docs/RELEASE.md` section 9.
+
+**What changes now:**
+- Players' bug reports come in through GitHub Issues (and the user, from wherever it was shared).
+  Ask for the car's `geometry_report.txt` - its first line names the exporter version.
+- Fixes land on `main` as before. They reach players only with a NEW release (new version via
+  `tools/set_version.py`, new zip, new tag) - the v0.2.0 zip and tag never change.
+- README or doc fixes can go public between releases (`make_public_commit.py -m`, RELEASE.md 9).
+- Not yet seen with players' setups: the installer on other machines, acTweaker.exe's jobs
+  beyond its self-test (clicked through by nobody yet), CSP builds other than 0.3.0-preview736.
+
+---
+
 ## Picking up on another machine
 
 ```
