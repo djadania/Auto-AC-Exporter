@@ -17,7 +17,14 @@ index and `main` are never touched. Left out:
                                              its own, so it is not ours to republish; nothing
                                              builds from either.
 
-The commit message is "acExporter <version>", the version being Version.h's (set_version.py).
+The commit message is "acExporter <version>", the version being Version.h's (set_version.py),
+unless -m gives one - for a commit between releases, such as a README change:
+
+    python tools/make_public_commit.py -m "README for players"
+
+TAGS NEVER MOVE. The version's tag `v<version>` is made only if it does not exist yet: once a
+release is published its tag names the code in its zip, and a commit between releases must not
+drag it along. Bump the version (set_version.py) for the next release and it gets a new tag.
 """
 import os
 import subprocess
@@ -40,6 +47,11 @@ def git(*args, env=None):
 
 def main():
     version = set_version.current()
+    custom = None
+    if len(sys.argv) == 3 and sys.argv[1] == '-m':
+        custom = sys.argv[2]
+    elif len(sys.argv) != 1:
+        sys.exit('usage: make_public_commit.py [-m "message"]')
 
     if git('status', '--porcelain', '--untracked-files=no'):
         print('NOTE: there are uncommitted changes - they are NOT included; this builds from HEAD.')
@@ -66,21 +78,27 @@ def main():
     if parent and git('rev-parse', parent + '^{tree}') == tree:
         sys.exit('`%s` already holds exactly this tree - nothing to commit.' % BRANCH)
 
-    message = 'acExporter %s\n\n%s\n' % (version, TRAILER)
+    message = '%s\n\n%s\n' % (custom or 'acExporter ' + version, TRAILER)
     args = ['commit-tree', tree, '-m', message]
     if parent:
         args[2:2] = ['-p', parent]
     commit = git(*args)
 
     git('update-ref', 'refs/heads/' + BRANCH, commit, parent or '0' * 40)
-    git('tag', '-f', 'v' + version, commit)
+    tag = 'v' + version
+    try:
+        git('rev-parse', '--verify', '--quiet', 'refs/tags/' + tag)
+        tagged = False
+    except subprocess.CalledProcessError:
+        git('tag', tag, commit)
+        tagged = True
 
     files = git('ls-tree', '-r', '--name-only', tree).splitlines()
-    print('%s %s on `%s`%s: %d files, tagged v%s'
-          % (commit[:7], 'acExporter ' + version, BRANCH,
+    print('%s "%s" on `%s`%s: %d files, %s'
+          % (commit[:7], message.splitlines()[0], BRANCH,
              (' (after %s)' % parent[:7]) if parent else ' (first commit, no history)',
-             len(files), version))
-    print('Publish with:  git push <public remote> %s:main v%s' % (BRANCH, version))
+             len(files), ('tagged ' + tag) if tagged else (tag + ' already exists - left where it is')))
+    print('Publish with:  git push <public remote> %s:main%s' % (BRANCH, (' ' + tag) if tagged else ''))
 
 
 if __name__ == '__main__':
