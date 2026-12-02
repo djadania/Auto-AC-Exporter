@@ -36,7 +36,7 @@ was prepared, what ships, and how to make the next release is in `docs/RELEASE.m
   - The Aerovulpis's other ~280 MB is real geometry: 4.1M triangles, doubled to 8.1M by
     two-sided back copies. Its panels are open sheets, so no back copy can be dropped (measured:
     0% in sealed pieces). That one is the car's design - Mesh Detail 3-4 or Two-sided off.
-- **Fixed on `main` after 0.2.1, waiting for 0.2.2:**
+- **0.2.2 (2026-12-01, tag `v0.2.2`)** carries these fixes:
   - NO ENGINE SOUND without acTweaker (players, 2026-12-01). The donor's event IDs were read only
     from AC's global content/sfx/GUIDs.txt, which lists Kunos cars alone; a mod donor (picked
     whenever the shortlist found nothing - missing DLC, high-revving engine) keeps its IDs in

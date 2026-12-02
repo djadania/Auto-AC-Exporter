@@ -189,6 +189,12 @@ here. Ask the beta testers which CSP they ran - any public build that worked set
 Fixes: custom image paint colour, solid front axle (AC's AXLE is rear-only), rebuilt textures
 as DXT5 (roughly a quarter of their old size). See STATE.md.
 
+**0.2.2 - 2026-12-01.** Public commit `2c9de33`, tag `v0.2.2`. Zip `acExporter-0.2.2.zip`,
+16,555,159 bytes, SHA-256 `837cf035becc0657e0923b6c7594cc54c1224dc240718b146e42e484d7a09f24`.
+Fixes: engine sound on public CSP (donor bank copied untouched; old renamed banks replaced on
+re-export; events in both spellings), mod-car sound donors, livery-editor colours, mirrored
+tyre lettering, carbon paint on stamped panels. See STATE.md.
+
 **Publishing a change between releases** (README, docs):
 
 ```
