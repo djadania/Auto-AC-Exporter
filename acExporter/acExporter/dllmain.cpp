@@ -294,6 +294,13 @@ AuCarExpErrorCode AuCarExportDLL::GetRequiredBoolData(AuCarExpArray<AuCarExpUIBo
 		L"that inside the game.");
 	boolData[ExporterBoolData_Driver].Value = false;
 
+	wcscpy_s(boolData[ExporterBoolData_VertexAO].Label, L"Ambient occlusion (CSP)");
+	wcscpy_s(boolData[ExporterBoolData_VertexAO].ToolTip,
+		L"Bake soft shading into the car's creases, vents and panel gaps, so it does not look "
+		L"evenly lit everywhere. Needs Custom Shaders Patch, which shows it; without CSP it does "
+		L"nothing. Takes a second or two and is written beside the model as model.vao-patch.");
+	boolData[ExporterBoolData_VertexAO].Value = true;
+
 	wcscpy_s(boolData[ExporterBoolData_MetalInPaintShop].Label, L"Metal in the paint shop");
 	wcscpy_s(boolData[ExporterBoolData_MetalInPaintShop].ToolTip,
 		L"Offer the car's bare metal - rims, chrome, anodised trim - in Content Manager's "

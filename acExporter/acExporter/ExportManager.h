@@ -9,6 +9,7 @@
 
 #include "acExporter.h"
 #include "Kn5Writer.h"
+#include "VaoBake.h"
 
 //The settings the plugin asks Automation for, in the order they appear in its UI.
 //Automation expands [PlayerName], [PlatformName] and [TrimName] in the defaults.
@@ -44,6 +45,7 @@ enum ExporterBoolData
 	ExporterBoolData_MetalInPaintShop,
 	ExporterBoolData_BenchmarkTyre,
 	ExporterBoolData_Driver,
+	ExporterBoolData_VertexAO,
 
 	ExporterBoolData_Count
 };
@@ -175,6 +177,7 @@ public:
 	//keyed on was always -1. A fallback that does not say what stopped it costs an export
 	//round-trip to diagnose, so both halves of the guard are reported as numbers.
 	int m_AlignmentPlaces = 0;
+	int m_AlignmentSecondPass = 0;   //pairs the looser second pass added - see BuildFixtureAlignment
 	bool m_AlignmentListHasPositions = false;
 
 	//What the match chose for one named fixture, and how close the next best was. A margin of
@@ -255,6 +258,7 @@ public:
 	//from the script and resolved to mesh indices once the alignment exists - see
 	//MirrorFixturePositions in the script and WriteMirrorsIni here.
 	std::set<int> m_MirrorPositions;
+	std::set<int> m_FreePositions;     //fixtures placed freely in 3D, as list positions
 	std::set<int> m_MirrorFixtures;
 
 	int MirrorOfMesh(int mesh) const;
@@ -363,6 +367,10 @@ public:
 	//Borrows a sound bank from a car the user already owns, and writes the GUID map that
 	//points it at this car. Nothing Kunos ever ships with the exporter.
 	bool CopyDonorSound();
+	void SplitStampByFixtureType();
+	std::wstring m_StampOffBodyNote;
+	int m_FreeFixtureMeshes = 0;
+	int m_StampErased = 0;
 	bool IsOldRenamedBank(const std::wstring& guidsPath, const std::wstring& carName,
 		const std::vector<std::wstring>& roots);
 	bool WriteSilentSound();
@@ -534,6 +542,11 @@ private:
 	//has to be corrected by hand more often than not - see the note on CopyDriverPose.
 	bool m_ExportDriver = false;
 	bool m_MetalInPaintShop = true;
+
+	//Vertex ambient occlusion for CSP, baked from the finished model.kn5 - see VaoBake.h
+	bool m_BakeVertexAO = true;
+	bool m_VaoRan = false;
+	AuExpVao::Result m_Vao;
 
 	const AuCarExpTexture* m_PreviewImage = nullptr;
 

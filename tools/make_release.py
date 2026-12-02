@@ -34,6 +34,7 @@ The player-facing text is NOT written here: put it in docs/release/ in your own 
 """
 import argparse
 import fnmatch
+import hashlib
 import io
 import os
 import shutil
@@ -240,6 +241,16 @@ def main():
         print('  %9d  %s' % (size, arc))
     print('%d files, %.1f MB unpacked, %.1f MB zipped -> %s'
           % (len(entries), total / 1e6, os.path.getsize(out) / 1e6, out))
+
+    #: FOR acTweaker's UPDATER, which installs nothing it cannot verify against this file.
+    #: Attach BOTH to the GitHub release; without the .sha256 the updater sends players to the
+    #: releases page instead.
+    digest = hashlib.sha256(open(out, 'rb').read()).hexdigest()
+    with open(out + '.sha256', 'w', encoding='ascii', newline='\n') as f:
+        f.write('%s  %s\n' % (digest, os.path.basename(out)))
+    print('sha256 %s -> %s' % (digest, out + '.sha256'))
+    print('ATTACH BOTH to the GitHub release: %s and %s'
+          % (os.path.basename(out), os.path.basename(out) + '.sha256'))
 
 
 if __name__ == '__main__':

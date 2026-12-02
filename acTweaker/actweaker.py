@@ -32,6 +32,7 @@ import packagecar
 import paths
 import propspanel
 import theme
+import updatespanel
 import version
 
 #: WHEN THIS WINDOW LOADED ITS CODE.
@@ -1096,6 +1097,24 @@ def main():
     side.add('Prop markers', lambda p: propspanel.PropMarkersTab(p, settings, root,
                                                                  save=save_settings))
 
+    #: A newer release lights up the Updates entry; the start-up check also asks, once per
+    #: version, whether to go and look - "not now" is remembered so it does not nag.
+    def update_found(release, quiet):
+        side.items['Updates'].configure(text='Updates  (%s is out)' % release.version)
+        if not quiet or settings.get('update_dismissed') == release.version:
+            return
+        if messagebox.askyesno(APP, 'Version %s of the exporter and acTweaker is out (you have '
+                                    '%s).\n\nOpen the Updates page?'
+                                    % (release.version, version.VERSION)):
+            side.show('Updates')
+        else:
+            settings['update_dismissed'] = release.version
+            save_settings(settings)
+
+    updates = side.add('Updates', lambda p: updatespanel.UpdatesTab(
+        p, settings, root, save=save_settings, on_found=update_found))
+    updatespanel.start_up_check(updates, settings)
+
     root.mainloop()
 
 
@@ -1142,6 +1161,20 @@ def selftest(report, engine_mr=None):
     except Exception as e:                                          # noqa: BLE001
         ok = False
         lines.append('FAILED %s: %s' % (type(e).__name__, e))
+
+    #: The updater needs HTTPS inside the packaged build: ssl and its certificates, which
+    #: PyInstaller bundles only if something pulls them in. Checked without the network.
+    try:
+        import ssl
+        import updater
+        context = ssl.create_default_context()
+        lines.append('updater ready, %s, %d CA certificates'
+                     % (ssl.OPENSSL_VERSION, len(context.get_ca_certs())))
+        if not updater.can_install() and getattr(sys, 'frozen', False):
+            raise RuntimeError('the packaged build says it cannot install updates')
+    except Exception as e:                                          # noqa: BLE001
+        ok = False
+        lines.append('FAILED updater %s: %s' % (type(e).__name__, e))
 
     lines.append('OK' if ok else 'NOT OK')
 

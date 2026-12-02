@@ -2476,6 +2476,42 @@ function PaintShine(CarCalculator)
 end
 
 
+--FIXTURES PLACED FREELY IN 3D, as list positions - field 22 of a fixture.
+--
+--Any fixture, of any category, can either conform to the body or be placed freely in 3D (the
+--user, 2026-12-01), and only conforming ones are cut by the body's stamp. Field 22 is the one
+--that separates them on the Z-Performance's 512 fixtures: true on all 42 of the 3D category, the
+--mirror, the bumper bars and the free-placed rear wing; false on every grille, vent, scoop and
+--headlight. CONFIRMED by experiment the same day: two saves of one car differing only in an
+--aerial switched from 2D to 3D differ in exactly one fixture field - field 22, false -> true.
+function FreeFixturePositions(CarCalculator)
+	local fixtures = Sub(Sub(Sub(CarCalculator, "CarInfo"), "TrimInfo"), "Fixtures")
+
+	if type(fixtures) ~= "table" then
+		return nil
+	end
+
+	local found = {}
+	local i = 1
+
+	while true do
+		local fixture = Sub(fixtures, i)
+
+		if fixture == nil or i > 5000 then
+			break
+		end
+
+		if Sub(fixture, 22) == true then
+			found[#found + 1] = i
+		end
+
+		i = i + 1
+	end
+
+	return found
+end
+
+
 function MirrorFixturePositions(CarCalculator)
 	return PaintedFixturePositions(CarCalculator, "AC_MIRROR")
 end
@@ -10862,6 +10898,19 @@ function DoExport(CarCalculator, CarFile)
 		end
 	end
 
+	--FIXTURES PLACED FREELY IN 3D, which the body's stamp must never cut. Same channel and the
+	--same list positions as the mirrors - see FreeFixturePositions.
+	do
+		local free = SafeCall(FreeFixturePositions, CarCalculator)
+
+		if type(free) == "table" then
+			for i = 1, #free do
+				geometryLines[#geometryLines + 1] =
+					string.format("FREE_FIXTURE_%d=%d", i - 1, free[i])
+			end
+		end
+	end
+
 	--FIXTURES THE CAR PAINTED `AC_INFO`, for CSP's Android Auto head unit. Same channel and the
 	--same list positions as the mirrors; the DLL picks the screen within the fixture.
 	do
@@ -11588,12 +11637,40 @@ function DoExport(CarCalculator, CarFile)
 					local fixture = Sub(fixtures, i)
 					local kind = tostring(Sub(fixture, 14))
 
+					--EVERY FIELD, briefly. Which field says "placed freely in 3D" rather than "conforms
+					--to the body" is not known yet - any category can be either (the user, 2026-12-01)
+					--and the stamp must only cut conforming ones. Scalars are printed, tables shown as
+					--{n} with their entry count, so the flag can be spotted by comparing fixtures.
+					local fields = ""
+
+					for f = 1, 24 do
+						local value = Sub(fixture, f)
+
+						if value ~= nil then
+							local shown
+
+							if type(value) == "table" then
+								local n = 0
+								for _ in pairs(value) do n = n + 1 end
+								shown = "{" .. n .. "}"
+							elseif type(value) == "number" then
+								shown = string.format("%.4g", value)
+							else
+								shown = string.gsub(tostring(value), "EFixtureType::EFT_", "")
+								if #shown > 24 then shown = string.sub(shown, 1, 24) end
+							end
+
+							fields = fields .. " [" .. f .. "]" .. shown
+						end
+					end
+
 					dumpLines[#dumpLines + 1] = string.format(
-						"%d %s m=%s off=%.4f",
+						"%d %s m=%s off=%.4f |%s",
 						i,
 						string.gsub(kind, "EFixtureType::EFT_", ""),
 						tostring(Sub(fixture, 11)),
-						NumberOr(Sub(fixture, 2), 0))
+						NumberOr(Sub(fixture, 2), 0),
+						fields)
 				end
 
 				dumpLines[#dumpLines + 1] = ""

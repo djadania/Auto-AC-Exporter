@@ -228,8 +228,27 @@ def main():
           'so a car whose paints all say the same thing keeps exactly the exponent it has today')
     check('glossEXP = paintDetail && paintExponent[i] > 0.0f ? paintExponent[i] : shade[3]' in w,
           'and anything Automation said nothing about keeps the fleet value')
-    check(w.count('const float paintValues[16] = { shade[0], shade[1], shade[2], glossEXP,') == 1,
-          'the exponent goes in the exponent slot, with ambient, diffuse and specular unmoved')
+    check(w.count('const float paintValues[16] = { shade[0], shade[1] * metalScale, shade[2] * metalSpec, glossEXP,') == 1
+          and 'shade[4] * metalScale, shade[5], shade[6] * metalScale' in w,
+          'the exponent goes in the exponent slot; ambient unmoved, diffuse, specular and '
+          'reflection scaled by metallic only')
+    check('metal >= 0.05f ? 1.0f - 0.4f * metal : 1.0f' in w
+          and 'metal >= 0.05f ? 1.0f + metal : 1.0f' in w,
+          'a paint under 0.05 metallic keeps exactly the class values (both factors are 1)')
+
+    #: THE METALLIC RULE, as tuned in game on the Z-Line 2026-12-02 - the numbers it gave there
+    def metallic(metal, rough):
+        base = max(10.0, min(300.0, 2.0 / (rough * rough) - 2.0))
+        return (0.5 * (1 - 0.4 * metal), 1.0 * (1 + metal), (base * 50.0) ** 0.5,
+                0.05 * (1 - 0.4 * metal), 0.6 * (1 - 0.4 * metal))
+    got = metallic(0.98, 0.34)
+    check(abs(got[0] - 0.304) < 0.002 and abs(got[1] - 1.98) < 0.001 and abs(got[2] - 27.66) < 0.05
+          and abs(got[3] - 0.0304) < 0.0005 and abs(got[4] - 0.3648) < 0.0005,
+          'white 0.98 metallic at roughness 0.34 gets the values approved in game '
+          '(diffuse 0.304, specular 1.98, exponent 27.7, fresnel 0.030 / 0.365)')
+    check('paintExponent[m] = sqrtf(base * shade[3]);' in block
+          and 'PaintMetalOf(mat) >= 0.05f && mat.rough > 0.02f' in block,
+          "a metallic paint's exponent is the middle of its base layer and the clear coat")
 
     print()
     print("the paint's gloss map, against Kunos'")

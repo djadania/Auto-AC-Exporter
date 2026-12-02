@@ -2342,8 +2342,10 @@ namespace
 
 	//TEXTURES WHOSE BYTES ARE BLUE-GREEN-RED WHATEVER THEIR FORMAT SAYS.
 	//
-	//Automation's livery editor hands its result over as RenderedLiveryMaterial: a 4096 square
-	//render labelled A8B8G8R8, with a normal and roughness/metal maps labelled the same. Read
+	//RenderedLiveryMaterial arrives as a 4096 square render labelled A8B8G8R8, with a normal and
+	//roughness/metal maps labelled the same. Despite the name it is NOT a livery editor -
+	//Automation has none; per the user it is a very old fixture whose format nothing else uses
+	//any more. "Livery" below means only that material. Read
 	//as that label says - red first - a player's jeep came out with its blue and cyan stripes
 	//yellow and red, and the door blotchy, because the normal map's sideways and outward
 	//components traded places too (reported 2026-12-01). The bytes are in the same B,G,R,A
@@ -5053,6 +5055,14 @@ namespace
 	}
 	//==== SURFACE FROM AUTOMATION - END ====
 
+	//A paint's metallic, 0 to 1 - 0 when Automation handed none over. See paintExponent.
+	float PaintMetalOf(const AuExpKn5::Material& mat)
+	{
+		const float metal = mat.autoMetal;
+		return metal < 0.0f ? 0.0f : (metal > 1.0f ? 1.0f : metal);
+	}
+
+
 
 	//A roughness or metallic MAP's average, through the same decoder every other texture uses.
 	//False where it cannot be read, and then the material is left to its class as before.
@@ -6172,6 +6182,69 @@ bool AuExpKn5::IsMetalClass(const char* shadeClass)
 {
 	return strcmp(shadeClass, "metal") == 0 || strcmp(shadeClass, "brightmetal") == 0
 		|| strcmp(shadeClass, "brushedmetal") == 0 || strcmp(shadeClass, "chrome") == 0;
+}
+
+
+float AuExpKn5::StampCutFraction(const AuCarExpTexture* stamp, int stampChannel,
+	const MeshPart& part)
+{
+	if (stamp == nullptr || stampChannel < 0 || stampChannel > 3 || part.vertices.empty())
+	{
+		return -1.0f;
+	}
+
+	//Decoded once per layer per export - this is asked of every fixture wearing a stamped material
+	static const AuCarExpTexture* cachedTexture = nullptr;
+	static int cachedChannel = -1;
+	static std::vector<unsigned char> cached;
+	static unsigned int cw = 0, ch = 0;
+
+	if (cachedTexture != stamp || cachedChannel != stampChannel)
+	{
+		//Same layer order as the writer's: index 0 is blue - see the note where it cuts
+		const AuCarExpPixelChannel layerChannels[4] =
+		{
+			AuCarExpPixelChannel_B, AuCarExpPixelChannel_G,
+			AuCarExpPixelChannel_R, AuCarExpPixelChannel_A
+		};
+
+		cached.clear();
+		cw = ch = 0;
+
+		if (!ReadOpacityMask(stamp, layerChannels[stampChannel], 1.0f, cached, cw, ch))
+		{
+			cachedTexture = nullptr;
+			return -1.0f;
+		}
+
+		cachedTexture = stamp;
+		cachedChannel = stampChannel;
+	}
+
+	if (cw == 0 || ch == 0)
+	{
+		return -1.0f;
+	}
+
+	//The stamp holds TRANSPARENCY: above half is a hole
+	size_t cut = 0;
+
+	for (size_t v = 0; v < part.vertices.size(); v++)
+	{
+		float u = part.vertices[v].u1, w = part.vertices[v].v1;
+		u = u < 0.0f ? 0.0f : (u > 1.0f ? 1.0f : u);
+		w = w < 0.0f ? 0.0f : (w > 1.0f ? 1.0f : w);
+
+		unsigned int x = (unsigned int)(u * (float)(cw - 1) + 0.5f);
+		unsigned int y = (unsigned int)(w * (float)(ch - 1) + 0.5f);
+
+		if (cached[(size_t)y * cw + x] > 127)
+		{
+			cut++;
+		}
+	}
+
+	return (float)cut / (float)part.vertices.size();
 }
 
 
@@ -7872,8 +7945,26 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 		}
 		else
 		{
-			BuildPaintDetail(detail, 256, model.materials[owner].r, model.materials[owner].g,
-				model.materials[owner].b, amount);
+			//A METALLIC PAINT IS DARKER THAN ITS BASE COLOUR.
+			//
+			//Automation's paint is PBR: a base colour and a metalness. A metal has almost no
+			//diffuse of its own - its look is tinted reflection - so a WHITE base at 0.98
+			//metallic renders as satin silver there, and came out plain white here, where the
+			//base went straight in as the colour (reported 2026-12-01 on the Z-Line).
+			//
+			//Kunos paints silver as a mid-grey colour under strong reflections: two of their
+			//silver liveries measure 168-176 of 255, about two thirds of white. So the colour is
+			//scaled by 1 - 0.33 x metallic: white at 0.98 lands at 172, a non-metallic paint is
+			//untouched, and metallic colours darken by the same proportion.
+			float metal = model.materials[owner].autoMetal;
+			metal = metal < 0.0f ? 0.0f : (metal > 1.0f ? 1.0f : metal);
+
+			const float keep = 1.0f - 0.33f * metal;
+
+			BuildPaintDetail(detail, 256,
+				(unsigned char)(model.materials[owner].r * keep + 0.5f),
+				(unsigned char)(model.materials[owner].g * keep + 0.5f),
+				(unsigned char)(model.materials[owner].b * keep + 0.5f), amount);
 		}
 
 		std::vector<unsigned char> dds;
@@ -8453,6 +8544,30 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 				_snprintf_s(mat.glossNote, _TRUNCATE, "clear coat roughness %.3f -> exponent %.0f",
 					mat.clearCoat, exponent);
 			}
+			//A METALLIC PAINT IS TWO LAYERS, AND THIS SHADER HAS ONE HIGHLIGHT.
+			//
+			//In Automation the roughness belongs to the metallic BASE - broad, it is what makes
+			//the flake show across a whole panel - while the clear coat above it is sharp. The
+			//cutting shader paint has to use (ksPerPixelMultiMap_AT; CSP's car-paint shader has a
+			//real clear coat but cannot alpha-test, so the stamp cut-outs vanish under it - tried
+			//2026-12-02) has one highlight, and it ignores sunSpecular, Kunos' second, sun-only
+			//one (also tried). So the exponent is the geometric middle of the two layers: the
+			//base's own, from its roughness, and the class's clear-coat 50.
+			//
+			//Tuned in game on the Z-Line's "Revolutionary Gray" (white, metallic 0.98, roughness
+			//0.34, flake 0.98) against Automation, and on the same car's 0.75 metallic trims. The
+			//strength, diffuse and reflection that go with it are in paintMetal below. The
+			//earlier rule here - keep the tight car-paint highlight on any flake paint - was the
+			//wrong way round: the flake only showed with the highlight broadened.
+			else if (PaintMetalOf(mat) >= 0.05f && mat.rough > 0.02f && mat.rough < 0.95f)
+			{
+				float base = 2.0f / (mat.rough * mat.rough) - 2.0f;
+				base = base < 10.0f ? 10.0f : (base > 300.0f ? 300.0f : base);
+				paintExponent[m] = sqrtf(base * shade[3]);
+
+				_snprintf_s(mat.glossNote, _TRUNCATE, "metallic %.2f, base roughness %.3f -> exponent %.0f",
+					PaintMetalOf(mat), mat.rough, paintExponent[m]);
+			}
 			else if (mat.rough > 0.02f && mat.rough < 0.95f)
 			{
 				float exponent = 2.0f / (mat.rough * mat.rough) - 2.0f;
@@ -8854,8 +8969,20 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 		//The paint's own exponent where Automation gave us one - see paintExponent
 		const float glossEXP = paintDetail && paintExponent[i] > 0.0f ? paintExponent[i] : shade[3];
 
-		const float paintValues[16] = { shade[0], shade[1], shade[2], glossEXP, 0.0f, 0.0f,
-			shade[4], shade[5], shade[6], 0.0f,
+		//A METALLIC PAINT'S LIGHT COMES FROM ITS HIGHLIGHT AND REFLECTION, NOT ITS DIFFUSE.
+		//
+		//A real metal has almost no diffuse, so lighting it like a plain paint made the
+		//Z-Line's white 0.98 metallic too bright in sun and too dark in a showroom - the two
+		//places light it through different terms. Diffuse comes down and the highlight goes
+		//up with metallic. Reflection comes down too: this shader cannot blur it, so at full
+		//strength a rough metal mirrored the sky as a blue cast across the whole body.
+		//Tuned in game 2026-12-02 (see paintExponent); a paint below 0.05 metallic is untouched.
+		const float metal = paintDetail ? PaintMetalOf(model.materials[i]) : 0.0f;
+		const float metalScale = metal >= 0.05f ? 1.0f - 0.4f * metal : 1.0f;
+		const float metalSpec = metal >= 0.05f ? 1.0f + metal : 1.0f;
+
+		const float paintValues[16] = { shade[0], shade[1] * metalScale, shade[2] * metalSpec, glossEXP,
+			0.0f, 0.0f, shade[4] * metalScale, shade[5], shade[6] * metalScale, 0.0f,
 			paintAdditive,
 			(paintDetail || cabinDetail) ? 1.0f : 0.0f,
 			//35 is what the 458 tiles its detail at; 20 was a guess made while the whole

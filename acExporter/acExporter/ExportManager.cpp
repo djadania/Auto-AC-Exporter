@@ -259,6 +259,7 @@ AuCarExpErrorCode AuExpManager::Init(const AuCarExpCarData* carData)
 		m_ExportBrakes = carData->GetBoolData(ExporterBoolData_Brakes)->Value;
 		m_ExportSuspension = carData->GetBoolData(ExporterBoolData_Suspension)->Value;
 		m_ExportDriver = carData->GetBoolData(ExporterBoolData_Driver)->Value;
+		m_BakeVertexAO = carData->GetBoolData(ExporterBoolData_VertexAO)->Value;
 		m_MetalInPaintShop = carData->GetBoolData(ExporterBoolData_MetalInPaintShop)->Value;
 	}
 
@@ -553,6 +554,17 @@ void AuExpManager::ReadGeometry(const std::string& text)
 				{
 					m_PaintRough[rgb] = value;
 				}
+			}
+
+			continue;
+		}
+
+		//`FREE_FIXTURE_<n>` - one per fixture placed freely in 3D, as a list position.
+		if (key.compare(0, 13, "FREE_FIXTURE_") == 0)
+		{
+			if (value > 0.5f)
+			{
+				m_FreePositions.insert((int)value);
 			}
 
 			continue;
@@ -3989,6 +4001,207 @@ bool AuExpManager::CopyDonorSound()
 //  3. The first other car with a pose, skipping cars this exporter wrote.
 //
 //Still copied out of the user's own install at export time - nothing ships with the exporter.
+//3D AND INTERIOR FIXTURES NEVER TAKE THE BODY'S STAMP.
+//
+//The stamp is one car-wide cut-out layer laid over the body: the hole a vent or a light sits in.
+//Every surface wearing a stamped material reads it through its second uv set, and a surface that
+//is not part of the bodywork has a second uv set landing somewhere arbitrary in that layer - very
+//often in a hole. In Automation a 3D fixture is never cut by it (the user, 2026-12-01).
+//
+//MaterialIsInterior already kept the stamp off the interior, but per MATERIAL and only when EVERY
+//surface wearing it was named INTERIOR. Reported 2026-12-01 on the Z-Performance, whose interior
+//is built from 3D fixtures: its seats (CS_suede_Inst, a 58,000-vertex 3D mesh plus a small
+//INTERIOR one) came out 75% cut away, its Alcantara moldings half, a carbon door insert mostly
+//gone - a 3D fixture is not named INTERIOR, so the shared material failed the all-or-nothing test.
+//
+//So it is decided per SURFACE, here, while the EFT_ names still say what each one is (merging by
+//material comes next and loses them). A stamped material worn only by 3D or interior fixtures
+//loses the stamp; one worn by those AND by bodywork is split, the 3D and interior surfaces getting
+//a copy without it - and being a different material, the merge keeps them apart.
+static int FixtureMeshIndex(const std::string& name);
+
+static bool NeverStamped(const std::string& name, const std::set<int>& freeMeshes,
+	const std::set<std::string>& allFreeTypes)
+{
+	if (name.find("EFT_3D") != std::string::npos || name.find("INTERIOR") != std::string::npos)
+	{
+		return true;
+	}
+
+	//A TYPE WHOSE EVERY FIXTURE IS 3D needs no position matching at all: all its meshes are 3D.
+	//The alignment resolves only some list positions (415 of 512 on the Z-Performance), and the
+	//one it missed there was the car's only LIP - 3D, carbon, and cut a third away.
+	for (std::set<std::string>::const_iterator t = allFreeTypes.begin(); t != allFreeTypes.end(); ++t)
+	{
+		const size_t at = name.find("EFT_" + *t + "_");
+
+		if (at != std::string::npos)
+		{
+			const size_t next = at + 4 + t->size() + 1;
+
+			if (next < name.size() && isdigit((unsigned char)name[next]))
+			{
+				return true;
+			}
+		}
+	}
+
+	//AND ANY FIXTURE PLACED FREELY IN 3D, whatever its category - a free-placed WING is a WING.
+	//The Z-Performance's rear wing flap is carbon on such a wing and came out 0% solid.
+	const int mesh = FixtureMeshIndex(name);
+
+	return mesh >= 0 && freeMeshes.count(mesh) != 0;
+}
+
+
+void AuExpManager::SplitStampByFixtureType()
+{
+	m_StampOffBodyNote.clear();
+
+	//The script's list positions, turned into mesh indices through the alignment - the same way
+	//the AC_MIRROR fixtures are, twin included for a mirrored one.
+	std::set<int> freeMeshes;
+
+	for (std::set<int>::const_iterator it = m_FreePositions.begin(); it != m_FreePositions.end(); ++it)
+	{
+		const std::map<int, int>::const_iterator at = m_FixtureAlignment.find(*it);
+
+		if (at == m_FixtureAlignment.end())
+		{
+			continue;
+		}
+
+		freeMeshes.insert(at->second);
+
+		const size_t line = (size_t)(*it - 1);
+
+		if (*it >= 1 && line < m_FixtureTypeList.size()
+			&& m_FixtureTypeList[line].find(" M ") != std::string::npos)
+		{
+			const int twin = MirrorOfMesh(at->second);
+
+			if (twin >= 0)
+			{
+				freeMeshes.insert(twin);
+			}
+		}
+	}
+
+	m_FreeFixtureMeshes = (int)freeMeshes.size();
+	m_StampErased = 0;
+
+	//Types every listed fixture of which is 3D. A list entry STARTS with its type - "LIP 0.000
+	//210.888 9.905", its position being the line number (the report prints that number in front,
+	//which is what made the first version of this read the wrong word).
+	std::map<std::string, int> typeTotal, typeFree;
+
+	for (size_t line = 0; line < m_FixtureTypeList.size(); line++)
+	{
+		std::istringstream words(m_FixtureTypeList[line]);
+		std::string type;
+		words >> type;
+
+		if (type.empty())
+		{
+			continue;
+		}
+
+		typeTotal[type]++;
+
+		if (m_FreePositions.count((int)line + 1))
+		{
+			typeFree[type]++;
+		}
+	}
+
+	std::set<std::string> allFreeTypes;
+
+	for (std::map<std::string, int>::const_iterator t = typeTotal.begin(); t != typeTotal.end(); ++t)
+	{
+		if (t->second > 0 && typeFree[t->first] == t->second)
+		{
+			allFreeTypes.insert(t->first);
+		}
+	}
+
+	const size_t materialCount = m_Model.materials.size();
+
+	for (size_t m = 0; m < materialCount; m++)
+	{
+		if (!m_Model.materials[m].stamped)
+		{
+			continue;
+		}
+
+		std::vector<size_t> off;
+		size_t wearers = 0;
+
+		for (size_t p = 0; p < m_Model.parts.size(); p++)
+		{
+			if (m_Model.parts[p].material != (int)m)
+			{
+				continue;
+			}
+
+			wearers++;
+
+			if (NeverStamped(m_Model.parts[p].name, freeMeshes, allFreeTypes))
+			{
+				off.push_back(p);
+				continue;
+			}
+
+			//AND A FIXTURE THE STAMP WOULD ALL BUT ERASE. Nobody builds a fixture that is
+			//invisible in Automation, so a surface the body's stamp cuts nine-tenths away is a
+			//surface whose second uv set is not in the body's stamp space - whatever any flag
+			//says. Found on the Z-Performance's front splitter: a GRILL that field 22 calls
+			//conforming, with uv1 stretched 4.25 to 1, came out 0% solid. The body shell itself
+			//is never second-guessed: it is what the stamp is for.
+			if (m_Model.parts[p].name.compare(0, 4, "BODY") != 0)
+			{
+				const float cut = AuExpKn5::StampCutFraction(m_Model.stampTexture,
+					m_Model.materials[m].stampChannel, m_Model.parts[p]);
+
+				if (cut >= 0.9f)
+				{
+					off.push_back(p);
+					m_StampErased++;
+				}
+			}
+		}
+
+		if (off.empty())
+		{
+			continue;
+		}
+
+		const bool mixed = off.size() < wearers;
+
+		if (!mixed)
+		{
+			m_Model.materials[m].stamped = false;
+		}
+		else
+		{
+			AuExpKn5::Material copy = m_Model.materials[m];
+			copy.stamped = false;
+			m_Model.materials.push_back(copy);
+
+			const int copyIndex = (int)m_Model.materials.size() - 1;
+
+			for (size_t k = 0; k < off.size(); k++)
+			{
+				m_Model.parts[off[k]].material = copyIndex;
+			}
+		}
+
+		m_StampOffBodyNote += FormatW(L"    %S: %u of %u surface(s) are 3D or interior fixtures - %s\n",
+			m_Model.materials[m].name.c_str(), (unsigned int)off.size(), (unsigned int)wearers,
+			mixed ? L"split, those without the stamp" : L"stamp dropped");
+	}
+}
+
+
 bool AuExpManager::CopyDriverPose()
 {
 	static const wchar_t* const STOCK[] = { L"ks_mazda_mx5_nd", L"abarth500", L"bmw_m3_e30" };
@@ -6067,6 +6280,76 @@ void AuExpManager::BuildFixtureAlignment()
 			}
 		}
 
+		//A SECOND, LOOSER PASS FOR WHAT THE FIRST LEFT UNMATCHED - and only for that.
+		//
+		//The centimetre tolerance above leaves fixtures whose mesh sits a little off the listed
+		//position: on the Z-Performance a mirrored DEFORMATION at negative scale - the 3D carbon
+		//fin at the front corner, list entry 198 - has its mesh 2.1 cm out sideways, so it never
+		//paired, and nothing that works through the alignment could reach it (its 2D/3D flag
+		//among them). Widening the first pass to 3 cm finds it but moves one pair that was right.
+		//
+		//So the first pass is kept exactly as it is, and each entry it left unmatched takes the
+		//NEAREST UNCLAIMED mesh OF ITS OWN TYPE within 3 cm. Nothing already matched can change.
+		//Checked offline on that car's own two lists: +17 matches (414 -> 431), entry 198 -> mesh
+		//281, and none of the 414 moved.
+		m_AlignmentSecondPass = 0;
+
+		std::set<int> claimed;
+
+		for (std::map<int, int>::const_iterator it = m_FixtureAlignment.begin();
+			it != m_FixtureAlignment.end(); ++it)
+		{
+			claimed.insert(it->second);
+		}
+
+		const float LOOSE = 3.0f;
+
+		for (size_t fi = 0; fi < F; fi++)
+		{
+			if (m_FixtureAlignment.count((int)fi + 1))
+			{
+				continue;
+			}
+
+			int bestMesh = -1;
+			float bestDistance = LOOSE;
+
+			for (size_t ki = 0; ki < M; ki++)
+			{
+				const int mesh = placeIndex[ki];
+
+				if (claimed.count(mesh))
+				{
+					continue;
+				}
+
+				const std::map<int, std::string>::const_iterator kind = m_FixtureKinds.find(mesh);
+
+				if (kind == m_FixtureKinds.end() || kind->second != list[fi].kind)
+				{
+					continue;
+				}
+
+				const float dx = fabsf(place[ki]->x - list[fi].x);
+				const float dy = fabsf(place[ki]->z - list[fi].y);
+				const float dz = fabsf(place[ki]->y - lift - list[fi].z);
+				const float d = dx > dy ? (dx > dz ? dx : dz) : (dy > dz ? dy : dz);
+
+				if (d < bestDistance)
+				{
+					bestDistance = d;
+					bestMesh = mesh;
+				}
+			}
+
+			if (bestMesh >= 0)
+			{
+				m_FixtureAlignment[(int)fi + 1] = bestMesh;
+				claimed.insert(bestMesh);
+				m_AlignmentSecondPass++;
+			}
+		}
+
 		if (!m_FixtureAlignment.empty())
 		{
 			m_AlignmentByPosition = true;
@@ -6238,6 +6521,9 @@ void AuExpManager::MergeParts()
 	//before MergeParts - where the alignment did not exist yet - and on the first car painted
 	//AC_INFO the report said the fixture "could not be matched to a mesh".
 	SetupInfotainment();
+
+	//Before the merge, while the EFT_ names still say which surfaces are 3D or interior
+	SplitStampByFixtureType();
 
 	if (m_Model.parts.size() < 2)
 	{
@@ -16791,6 +17077,27 @@ void AuExpManager::SavePlaceholderModel()
 	AuExpKn5::WriteCollider((m_ExportDirectory + L"\\collider.kn5").c_str(), m_CarBounds,
 		m_Geometry, m_Model, m_ColliderTriangles);
 
+	//VERTEX AO, from the model exactly as written - CSP matches each record to a mesh by its
+	//name and first vertex. Beside model.kn5, where CSP reads a model's patch from (as it does
+	//for tracks), so it travels with the car. With the box off, a patch left by an earlier
+	//export is removed: one baked for the same geometry would still match and still apply.
+	{
+		const std::wstring patchPath = m_ExportDirectory + L"\\model.vao-patch";
+
+		if (m_BakeVertexAO)
+		{
+			m_VaoRan = true;
+			if (!AuExpVao::BakeKn5(modelPath, patchPath, m_Vao))
+			{
+				DeleteFileW(patchPath.c_str());
+			}
+		}
+		else
+		{
+			DeleteFileW(patchPath.c_str());
+		}
+	}
+
 	//What the body mesh actually measured, next to what the physics expects. AC ignores
 	//stray files at the car root, and having the two sets of numbers side by side is what
 	//turns "the body sits too low" into a number rather than another guess.
@@ -17286,7 +17593,8 @@ void AuExpManager::SavePlaceholderModel()
 			report << L"\n  prop alignment: script listed "
 				<< (int)m_FixtureTypeList.size() << L" fixture types, the model carried "
 				<< (int)m_FixtureKinds.size() << L" mesh indices, "
-				<< (int)m_FixtureAlignment.size() << L" positions resolved";
+				<< (int)m_FixtureAlignment.size() << L" positions resolved"
+				<< L" (" << m_AlignmentSecondPass << L" of them by the looser same-type second pass)";
 
 			if (m_AlignmentByPosition)
 			{
@@ -17714,6 +18022,12 @@ void AuExpManager::SavePlaceholderModel()
 					L"rotated, and neither uv set is usable\n";
 			}
 
+			if (!m_StampOffBodyNote.empty())
+			{
+				report << L"  free-placed fixtures (field 22) resolved to " << m_FreeFixtureMeshes << L" mesh(es); " << m_StampErased << L" more surface(s) the stamp would have cut 90% away also kept free of it\n";
+				report << L"  body stamp kept off 3D and interior fixtures:\n" << m_StampOffBodyNote;
+			}
+
 			report << L"  meshes merged by material: " << m_MergedBefore << L" -> "
 				<< m_MergedAfter
 				<< L" (lamps and glass keep their own, so lights.ini can still name them)\n";
@@ -17773,6 +18087,24 @@ void AuExpManager::SavePlaceholderModel()
 				//The driver is here because a report of "the box does nothing" cannot be told
 				//apart from "the box never arrived" without seeing what the plugin was handed
 				<< L"   driver " << (m_ExportDriver ? L"ON" : L"off") << L"\n";
+
+			if (!m_VaoRan)
+			{
+				report << L"  vertex AO off - no model.vao-patch written\n";
+			}
+			else if (m_Vao.ok)
+			{
+				wchar_t line[256];
+				swprintf_s(line, L"  vertex AO: model.vao-patch, %d meshes, %d vertices, mean %.0f of 255 open, "
+					L"%d cut-out and %d glass materials left out of the shading, %.1fs\n",
+					m_Vao.meshes, m_Vao.vertices, m_Vao.meanOpen, m_Vao.cutMaterials, m_Vao.glassMaterials,
+					m_Vao.seconds);
+				report << line;
+			}
+			else
+			{
+				report << L"  vertex AO FAILED: " << std::wstring(m_Vao.error.begin(), m_Vao.error.end()) << L"\n";
+			}
 
 			const wchar_t* cornerNames[4] = { L"LF", L"RF", L"LR", L"RR" };
 

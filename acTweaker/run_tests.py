@@ -41,6 +41,7 @@ SUITES = [
     ('packaging', 'test_packagecar.py'),
     ('settings survive a bad file', 'test_settings.py'),
     ('prop markers', 'test_propmarkers.py'),
+    ('updater', 'test_updater.py'),
 ]
 
 

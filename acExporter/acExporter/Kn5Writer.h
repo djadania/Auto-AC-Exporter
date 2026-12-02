@@ -655,4 +655,9 @@ public:
 	//when a fourth metal class was added, so brushed metal quietly dropped out of the paint
 	//shop. Two of the three copies had already been wrong at least once before that.
 	static bool IsMetalClass(const char* shadeClass);
+
+	//How much of this surface the body's stamp, on the material's own layer, would cut away
+	//(0..1), sampled at its vertices through their second uv set. -1 when it cannot be read.
+	static float StampCutFraction(const AuCarExpTexture* stamp, int stampChannel,
+		const MeshPart& part);
 };

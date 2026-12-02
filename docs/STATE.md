@@ -60,7 +60,7 @@ was prepared, what ships, and how to make the next release is in `docs/RELEASE.m
   swap, or name a donor in Sound Donor.
   The installed Aerovulpis now carries an untouched ferrari_458 bank (test); its original sfx
   folder is in the session scratchpad.
-- **FIXED, not yet seen in game:** livery-editor colours (RenderedLiveryMaterial, labelled
+- **FIXED, not yet seen in game:** old-fixture colours (RenderedLiveryMaterial - an old fixture, not a livery editor; labelled
   A8B8G8R8 but B,G,R,A in memory) - stripes came out red/blue swapped, door blotchy (normal map).
   CONFIRMED end to end 2026-12-01: the Aerovulpis re-exported with the new plugin - report
   "REPLACED the bank already in sfx", fresh untouched 250F bank - has engine sound.
@@ -76,9 +76,69 @@ was prepared, what ships, and how to make the next release is in `docs/RELEASE.m
   - "CS MP Alcantara" on 3D moldings with holes invisible - report geometry_report3 (0.2.0):
     candidates CS_suede_Inst / RB_RK_Alcantara_Master, both stamp-cut AND re-projected
     (unusable uvs). Likely the stamp removes the whole molding. Needs the .car + mod names.
-- **Requests for later:** paint and materials look "quite flat" (many players) - revisit the
-  shading/gloss/reflections;  livery compatibility; show the steering ratio in the car's
-  description.
+- **Vertex AO - IN THE EXPORTER (2026-12-02), new box "Ambient occlusion (CSP)", default ON again (user, 2026-12-02) after the Longtail fix below; was off for a few hours.**
+  acExporter/VaoBake.cpp bakes from the finished model.kn5 and writes **model.vao-patch beside
+  it** - CONFIRMED in the CSP log that CSP reads a car's patch from the car folder (as for
+  tracks), so it travels with the car; no AC folder needed. Box off = a stale patch is deleted.
+  Format: zip (deflate, written as stored blocks) of Patch_v4.data + Config.ini; records name /
+  int 1 then 3 / first vertex xyz as stored / count / one byte per vertex. 0.85 s for the
+  Z-Line's 900k vertices, threaded; correlation 0.94 with the Python prototype
+  (tools/vao/bake_vao.py). FIXES the prototype's cut-out bug: ksPerPixelMultiMap_AT cuts by the
+  NORMAL map's alpha, which the prototype never read - stamp holes shaded as solid panel.
+  tools/test_vaobake.py. Mean ~91-100 of 255 on our cars (prototype approved at ~100).
+  VERIFIED from a real export (Z-Line, 2026-12-02): 442 meshes, 897k vertices, mean 91,
+  70 cut-out + 13 glass materials left out, 1.5 s; user checked it in game and it looks right.
+  **FIXED 2026-12-02, still default OFF until the user re-checks in game - Longtail's black doors
+  and cabin side.** Two causes, found by rendering the patch (scratch tool, side view):
+  (1) big panels on few vertices - fixture boxes and the body's 2.2 m door quad - were shaded
+  from their corners alone, and those corners sit buried in or tucked against the body. Now
+  every triangle with an edge over 8 cm adds face samples (up to 24 per edge), shared to its
+  corners by barycentric weight. (2) the weld merged every vertex at a position whatever way it
+  faced, so a door corner took the dark of the door-shut faces and the inward _BACK twin; now
+  only normals within ~45 deg (dot > 0.7) weld. Z-Line barely moves (mean 91 -> 94); Longtail's
+  shown side 140 -> 206. test_vaobake: buried-corner panel check (old 42, new 246).
+  User re-export: "a bit better" - flat 4-vertex panels still one even grey with hard steps
+  to the next panel. (3) occlusion now FADES on coarse vertices: x 0.25 / size above 25 cm,
+  size = sqrt(2 x area) of the largest triangle the vertex sits on (area, not edge length, so
+  long thin arch lips keep their shade). Longtail side 206 -> 222, Z-Line unchanged (223).
+  CONFIRMED in game by the user on the Longtail re-export (2026-12-02): "looks fine".
+- **Metallic paint (2026-12-02), tuned in game on the Z-Line, confirmed from a real export:** metallic >= 0.05 gets
+  diffuse x (1 - 0.4m), specular x (1 + m), fresnelC / fresnelMaxLevel x (1 - 0.4m), and
+  exponent sqrt(base x 50) with base = 2/r^2 - 2 from Automation's roughness (the middle of the
+  broad metallic base and the sharp clear coat). Replaces 280e424's "keep the tight highlight on
+  flake paints", which was backwards - the flake only showed with the highlight broadened.
+  DEAD ENDS, tried: CSP's car-paint shader (smCarPaint, real clear coat) cannot alpha-test, so
+  the stamp cut-outs vanish under it even with BLEND_MODE = ALPHA_TEST and car-paint mode off;
+  sunSpecular (Kunos' sun-only second highlight) is ignored by ksPerPixelMultiMap_AT. So the
+  shine of a real clear coat is out of reach while paint must cut. Scratchpad scripts:
+  paint_patch.py, csp_paint_test.py, csp_props_test.py.
+- **acTweaker auto-updater (2026-12-02, 706b060):** Updates tab + start-up check against the
+  public repo's latest release; verifies the zip against acExporter-X.Y.Z.zip.sha256 (written by
+  make_release.py - ATTACH BOTH to every release from 0.2.3), then runs the release's own
+  install.ps1 -WaitPid -Relaunch. Players get it with 0.2.3; first real update is 0.2.3 -> 0.2.4.
+- **Open, Z-Line front bumper (seen with AND without the patch):** blurry vertical light/dark
+  bars on the upper band (reflection? normal map?) and jagged stair-step edges along its stamp
+  cut-outs (mask resolution). Not the AO.
+- **Found 2026-12-01:** the Z-Line's CS_suede_Inst / RB_RK_Alcantara_Master masks are 50-75%
+  transparent (October export) - the "invisible Alcantara". Re-check on a fresh export.
+- **Fixed on `main` after 0.2.2 (2026-12-01/02), Z-Line confirmed in game unless noted:**
+  - Metallic paint colour x (1 - 0.33 x metallic) - white at 0.98 metallic reads silver (~172,
+    Kunos silver liveries measure 168-176). Shine/reflection itself still flat - next.
+  - Stamp kept off 3D and interior fixtures, per surface, before the merge (materials split):
+    seats, Alcantara, leather back. FIELD 22 of a fixture = Automation's 2D/3D flag (true = 3D),
+    CONFIRMED by a .car diff (aerial 2D->3D changes only field 22); passed as FREE_FIXTURE_n.
+    A type whose every fixture is 3D is exempt without position matching. Safety net: a surface
+    the stamp would cut >= 90% keeps no stamp. Rear wing flap and front carbon fin back.
+  - Fixture alignment: a same-type 3 cm second pass for entries the 1 cm pass missed (+17 on the
+    Z-Line, none moved). Automation's fixture panel numbers from 0, our list from 1.
+  - (Fabric fuzz lift was tried and REVERTED - it made the seats worse; the dark part is behind
+    the seats, material name still wanted from the user.)
+- **Open:** a 2D fixture can be cut by its own hole on its stamp layer (safety net only); the
+  Z-Line bumper's reflection bars and stair-stepped stamp edges; the dark surface behind the
+  Z-Line's seats (needs its Automation material name).
+- **Requests for later:** other materials looking "flat" beyond metallic paint; livery
+  compatibility; show the steering ratio in the car's description. The AO box can replace
+  "Detailed wheels" when that one goes (user, 2026-12-02).
 - Not yet seen with players' setups: the installer on other machines, acTweaker.exe's jobs
   beyond its self-test (clicked through by nobody yet), CSP builds other than 0.3.0-preview736.
 

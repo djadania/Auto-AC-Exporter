@@ -16,6 +16,10 @@
 #
 # For testing: -DryRun reports without copying; -AutomationDir / -AcDir / -ToolsDir point the
 # install somewhere else, -ShortcutDir the Start menu shortcut; -NoPause skips the closing "press Enter".
+#
+# For acTweaker's updater: -WaitPid waits for that process (the acTweaker that started the update)
+# to close before anything is copied, since a running acTweaker.exe cannot be overwritten;
+# -Relaunch starts the newly installed acTweaker at the end.
 
 param(
     [switch]$Uninstall,
@@ -24,7 +28,9 @@ param(
     [string]$AutomationDir = '',
     [string]$AcDir = '',
     [string]$ToolsDir = '',
-    [string]$ShortcutDir = ''
+    [string]$ShortcutDir = '',
+    [int]$WaitPid = 0,
+    [switch]$Relaunch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -138,6 +144,20 @@ Write-Host ''
 Write-Host ('Automation -> Assetto Corsa exporter ' + $Version) -ForegroundColor Green
 if ($DryRun) { Warn 'DRY RUN - nothing will be copied or removed.' }
 
+# ---------------------------------------------------------------- started by acTweaker's updater
+
+if ($WaitPid -gt 0) {
+    $proc = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
+    if ($proc) {
+        Say '  Waiting for acTweaker to close...'
+        try { $proc | Wait-Process -Timeout 60 -ErrorAction Stop } catch {}
+        if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) {
+            Warn '  acTweaker is still open. Close it, then press Enter to carry on.'
+            Read-Host '  ' | Out-Null
+        }
+    }
+}
+
 # ---------------------------------------------------------------- where
 
 if ($AutomationDir -eq '') { $AutomationDir = Find-Game 'Automation' $AutomationMarker }
@@ -227,4 +247,12 @@ if (-not $Packaged) {
 Step 'Done.'
 if ($PluginDir) { Say '  In Automation, the exporter appears as "Assetto Corsa" in the export menu.' }
 if ($AppsDir) { Say '  In Assetto Corsa, enable the two apps in Content Manager: Settings > Custom Shaders Patch > Lua apps.' }
+if ($WaitPid -gt 0) { Say '  Re-export your cars from Automation to get this version''s fixes - cars already exported keep the old ones.' }
+if ($Relaunch -and -not $DryRun) {
+    $exe = Join-Path $TweakerDir $(if ($Packaged) { 'acTweaker.exe' } else { 'acTweaker.bat' })
+    if (Test-Path -LiteralPath $exe) {
+        Say '  Starting acTweaker again.'
+        Start-Process -FilePath $exe -WorkingDirectory $TweakerDir
+    }
+}
 Finish 0
