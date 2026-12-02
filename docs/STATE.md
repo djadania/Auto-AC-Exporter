@@ -36,6 +36,49 @@ was prepared, what ships, and how to make the next release is in `docs/RELEASE.m
   - The Aerovulpis's other ~280 MB is real geometry: 4.1M triangles, doubled to 8.1M by
     two-sided back copies. Its panels are open sheets, so no back copy can be dropped (measured:
     0% in sealed pieces). That one is the car's design - Mesh Detail 3-4 or Two-sided off.
+- **Fixed on `main` after 0.2.1, waiting for 0.2.2:**
+  - NO ENGINE SOUND without acTweaker (players, 2026-12-01). The donor's event IDs were read only
+    from AC's global content/sfx/GUIDs.txt, which lists Kunos cars alone; a mod donor (picked
+    whenever the shortlist found nothing - missing DLC, high-revving engine) keeps its IDs in
+    its own sfx/GUIDs.txt, so the map came out with no engine events. Now `DonorGuidSource`
+    reads either, and a donor is only chosen if its engine_ext GUID is really in its bank.
+    `tools/test_donorsound.py` checks it on the real install: the old lookup failed on 799 of
+    976 banks, the new one resolves 960 and skips 16 whose map does not match their bank. The
+    fallback search also skips cars this exporter wrote. Not yet heard in game.
+    Workaround until 0.2.2: type a base-game car (ferrari_458, bmw_m3_e30) in Sound Donor.
+  - Tyre sidewall lettering read backwards on one side (player, "GOODYEAR" -> "RAEYDOOG"):
+    the left tyre was MIRRORED like the rim. Tyres are now turned half a turn about y instead
+    (rims stay mirrored). Not yet seen in game.
+- **SOLVED 2026-12-01 - no engine sound for every player without acTweaker.** Up to 0.2.1 the
+  borrowed bank had its GUIDs swapped for fresh ones. On public CSP (reproduced on 0.2.11) and
+  plain AC that bank loads and then FMOD_ERR_EVENT_NOTFOUND - no engine. The dev machine runs
+  CSP 0.3.0-preview736, which resolves events another way, so it never showed. An untouched
+  copy with the donor's own GUIDs played on 0.2.11. Now: the bank is copied byte for byte,
+  events are written in both spellings (AC asks in lowercase), and a bank an older exporter
+  renamed (engine GUID found nowhere else) is REPLACED on re-export rather than kept - all 29
+  local exports qualify. Players must update and re-export. Workaround meanwhile: CM's sound
+  swap, or name a donor in Sound Donor.
+  The installed Aerovulpis now carries an untouched ferrari_458 bank (test); its original sfx
+  folder is in the session scratchpad.
+- **FIXED, not yet seen in game:** livery-editor colours (RenderedLiveryMaterial, labelled
+  A8B8G8R8 but B,G,R,A in memory) - stripes came out red/blue swapped, door blotchy (normal map).
+  CONFIRMED end to end 2026-12-01: the Aerovulpis re-exported with the new plugin - report
+  "REPLACED the bank already in sfx", fresh untouched 250F bank - has engine sound.
+- **FIXED, not yet seen in game:** carbon PAINT (workshop M_AramidFibre, no picture) on a
+  stamped panel streaked - its detail weave was tiled over the stamp's projected uv (x672 to
+  x2148). Stamped carbon paint is now drawn as carbon and baked into stamp space like
+  Automation's own carbon; unstamped carbon paint is unchanged.
+- **Open player reports, waiting on files:**
+  - Workshop material mods: a carbon mod comes out streaked; "CS MP Alcantara" on 3D
+    moldings is invisible. Need the report/.car and the mod names.
+  - Setup screen: compound selector overlaps the pressure boxes. Our setup.ini only puts the
+    four pressures on TYRES - AC lays the selector out itself; compare with a Kunos car first.
+  - "CS MP Alcantara" on 3D moldings with holes invisible - report geometry_report3 (0.2.0):
+    candidates CS_suede_Inst / RB_RK_Alcantara_Master, both stamp-cut AND re-projected
+    (unusable uvs). Likely the stamp removes the whole molding. Needs the .car + mod names.
+- **Requests for later:** paint and materials look "quite flat" (many players) - revisit the
+  shading/gloss/reflections;  livery compatibility; show the steering ratio in the car's
+  description.
 - Not yet seen with players' setups: the installer on other machines, acTweaker.exe's jobs
   beyond its self-test (clicked through by nobody yet), CSP builds other than 0.3.0-preview736.
 

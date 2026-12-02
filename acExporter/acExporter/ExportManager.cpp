@@ -10,6 +10,8 @@
 #include <sstream>
 #include <algorithm>
 #include <set>
+#include <map>
+#include <functional>
 #include <tuple>
 #include <cmath>
 #include <cstdarg>
@@ -3055,8 +3057,16 @@ bool AuExpManager::WriteSilentSound()
 
 		if (path.compare(0, eventKey.size(), eventKey) == 0)
 		{
+			//Both spellings, like the bank - see the note in CopyDonorSound
 			out += guid + " event:/cars/" + carUtf8 + "/"
 				+ path.substr(eventKey.size()) + "\n";
+
+			if (carLower != carUtf8)
+			{
+				out += guid + " event:/cars/" + carLower + "/"
+					+ path.substr(eventKey.size()) + "\n";
+			}
+
 			events++;
 		}
 	}
@@ -3139,6 +3149,142 @@ static size_t ReplaceGuidBytes(std::vector<char>& data, const GUID& from, const 
 }
 
 
+static std::string WideToUtf8(const std::wstring& text)
+{
+	std::string out;
+	const int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+
+	if (need > 1)
+	{
+		out.resize((size_t)need - 1);
+		WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, &out[0], need, nullptr, nullptr);
+	}
+
+	return out;
+}
+
+
+static std::string ReadWholeFile(const std::wstring& path)
+{
+	std::ifstream in(path.c_str(), std::ios::binary);
+
+	if (!in.is_open())
+	{
+		return std::string();
+	}
+
+	return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+
+//WHERE A DONOR'S SOUND IDS ARE LISTED, AND UNDER WHICH NAME.
+//
+//A bank is useless without its map - AC finds every event by GUID - and the map lives in one of
+//two places. Kunos cars are listed in the game's global content/sfx/GUIDs.txt and carry none of
+//their own. A MOD car carries its own sfx/GUIDs.txt and is in the global list not at all, often
+//under ANOTHER car's name: a mod built on a borrowed bank keeps that car's event paths, so a
+//folder called Fox_Camaro can list `event:/cars/gallardo_police/...`.
+//
+//Only the global list used to be read. Reported 2026-12-01: players got no engine sound unless
+//acTweaker made one. On a machine without every Kunos DLC the shortlist finds nothing and the
+//search falls through to "anything installed", which is as likely a mod as not - its bank was
+//copied, the global list had none of its events, and the car shipped with a map of shared
+//entries only. The bank never resolved, so no engine; tyres, wind and gears come from AC's
+//shared bank and kept playing, which is why only the engine went missing.
+//
+//AND THE MAP MUST MATCH THE BANK. Listing an engine is not enough: checked against a real
+//install of 976 cars, a dozen mods carry a map left over from whatever they were built from -
+//`event:/cars/abarth500/...` beside a bank that holds none of those GUIDs. Their own engine
+//plays some other way; a copy of that bank under that map would be silent. So the engine_ext
+//GUID has to be found IN the bank. FMOD keeps its GUIDs in the metadata at the front of the
+//file (all of them inside the first 19 KB on the banks measured), so the first 512 KB is read
+//rather than tens of megabytes of audio - the fallback search asks this of every car.
+//
+//Returns false when no map lists an engine the bank actually holds, so such a car is never chosen.
+static bool EngineGuidInBank(const std::string& text, size_t engineLine, const std::wstring& bankPath)
+{
+	const size_t lineStart = text.rfind('\n', engineLine);
+	const size_t from = lineStart == std::string::npos ? 0 : lineStart + 1;
+	const size_t space = text.find(' ', from);
+
+	GUID engine;
+
+	if (space == std::string::npos || !ParseGuidText(text.substr(from, space - from), &engine))
+	{
+		return false;
+	}
+
+	std::ifstream in(bankPath.c_str(), std::ios::binary);
+
+	if (!in.is_open())
+	{
+		return false;
+	}
+
+	std::vector<char> head(512 * 1024);
+	in.read(&head[0], (std::streamsize)head.size());
+	head.resize((size_t)in.gcount());
+
+	for (size_t i = 0; i + sizeof(GUID) <= head.size(); i++)
+	{
+		if (memcmp(&head[i], &engine, sizeof(GUID)) == 0)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+
+static bool DonorGuidSource(const std::wstring& root, const std::wstring& car,
+	const std::string& globalText, std::string* text, std::string& eventPrefix, bool& own)
+{
+	const std::wstring bank = root + L"\\content\\cars\\" + car + L"\\sfx\\" + car + L".bank";
+	const std::string ownText = ReadWholeFile(root + L"\\content\\cars\\" + car + L"\\sfx\\GUIDs.txt");
+
+	//The car's own map, under whatever name its events carry - the one holding engine_ext
+	if (!ownText.empty())
+	{
+		const std::string marker = " event:/cars/";
+		size_t at = 0;
+
+		while ((at = ownText.find(marker, at)) != std::string::npos)
+		{
+			const size_t nameStart = at + marker.size();
+			const size_t slash = ownText.find('/', nameStart);
+			const size_t lineEnd = ownText.find_first_of("\r\n", nameStart);
+
+			if (slash != std::string::npos && (lineEnd == std::string::npos || slash < lineEnd)
+				&& ownText.compare(slash + 1, 10, "engine_ext") == 0
+				&& EngineGuidInBank(ownText, at, bank))
+			{
+				eventPrefix = "event:/cars/" + ownText.substr(nameStart, slash - nameStart) + "/";
+				if (text) *text = ownText;
+				own = true;
+				return true;
+			}
+
+			at = nameStart;
+		}
+	}
+
+	//Otherwise the game's list, under the car's own folder name
+	const std::string prefix = "event:/cars/" + WideToUtf8(car) + "/";
+	const size_t engineAt = globalText.find(" " + prefix + "engine_ext");
+
+	if (engineAt != std::string::npos && EngineGuidInBank(globalText, engineAt, bank))
+	{
+		eventPrefix = prefix;
+		if (text) *text = globalText;
+		own = false;
+		return true;
+	}
+
+	return false;
+}
+
+
 //Is the bank at this path the silent one this exporter ships?
 //
 //Byte-for-byte against the embedded resource. A size check alone would be nearly as good and
@@ -3181,6 +3327,88 @@ bool AuExpManager::IsOurSilentBank(const std::wstring& path)
 }
 
 
+//Did an exporter older than 0.2.2 write this bank, with GUIDs of its own invention? See the note
+//where CopyDonorSound calls it. False whenever there is any doubt, so a bank is only ever
+//replaced when its engine GUID provably exists nowhere but in this car.
+bool AuExpManager::IsOldRenamedBank(const std::wstring& guidsPath, const std::wstring& carName,
+	const std::vector<std::wstring>& roots)
+{
+	auto lower = [](std::string text)
+	{
+		for (size_t i = 0; i < text.size(); i++)
+		{
+			text[i] = (char)tolower((unsigned char)text[i]);
+		}
+
+		return text;
+	};
+
+	const std::string map = ReadWholeFile(guidsPath);
+	const size_t engine = map.find("/engine_ext");
+
+	if (map.empty() || engine == std::string::npos || roots.empty())
+	{
+		return false;
+	}
+
+	const size_t lineStart = map.rfind('\n', engine);
+	const size_t from = lineStart == std::string::npos ? 0 : lineStart + 1;
+	const size_t space = map.find(' ', from);
+
+	if (space == std::string::npos || space - from < 32)
+	{
+		return false;
+	}
+
+	const std::string guid = lower(map.substr(from, space - from));
+
+	for (size_t r = 0; r < roots.size(); r++)
+	{
+		if (lower(ReadWholeFile(roots[r] + L"\\content\\sfx\\GUIDs.txt")).find(guid) != std::string::npos)
+		{
+			return false;
+		}
+
+		WIN32_FIND_DATAW found;
+		HANDLE search = FindFirstFileW((roots[r] + L"\\content\\cars\\*").c_str(), &found);
+
+		if (search == INVALID_HANDLE_VALUE)
+		{
+			continue;
+		}
+
+		bool elsewhere = false;
+
+		do
+		{
+			if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || found.cFileName[0] == L'.'
+				|| _wcsicmp(found.cFileName, carName.c_str()) == 0)
+			{
+				continue;
+			}
+
+			const std::string other = ReadWholeFile(roots[r] + L"\\content\\cars\\"
+				+ found.cFileName + L"\\sfx\\GUIDs.txt");
+
+			if (!other.empty() && lower(other).find(guid) != std::string::npos)
+			{
+				elsewhere = true;
+			}
+		}
+		while (!elsewhere && FindNextFileW(search, &found));
+
+		FindClose(search);
+
+		if (elsewhere)
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
+
 bool AuExpManager::CopyDonorSound()
 {
 	//The car's folder name IS the name AC looks the bank up under
@@ -3220,14 +3448,28 @@ bool AuExpManager::CopyDonorSound()
 	//
 	//Compared against the embedded resource rather than by name or size alone, because
 	//"is this the file we wrote" is the actual question.
-	if (bankExists && m_SoundDonorAsked.empty() && !IsOurSilentBank(bankTarget))
-	{
-		m_SoundKept = true;
-		return true;
-	}
-
 	std::vector<std::wstring> roots;
 	FindAcRoots(roots);
+
+	//...AND NOT ONE AN OLDER EXPORTER GAVE FRESH GUIDS. Up to 0.2.1 every borrowed bank had its
+	//GUIDs swapped for new ones, and on public CSP and plain AC such a bank loads and plays no
+	//engine at all - see the note below where the bank is copied. Kept, a player who updated
+	//and re-exported would have gone on shipping that silent bank forever.
+	//
+	//Recognised by its engine GUID being found NOWHERE else: not in the game's global map and
+	//not in any other installed car. A bank copied with its donor's own GUIDs, or swapped in by
+	//Content Manager, always shares that GUID with the car it came from; only the old exporter
+	//ever made one up. The installed copy of this same car is skipped - it carries the same map.
+	if (bankExists && m_SoundDonorAsked.empty() && !IsOurSilentBank(bankTarget))
+	{
+		if (!IsOldRenamedBank(m_ExportDirectory + L"\\sfx\\GUIDs.txt", carName, roots))
+		{
+			m_SoundKept = true;
+			return true;
+		}
+
+		m_SoundReplacedOld = true;
+	}
 
 	if (roots.empty())
 	{
@@ -3329,6 +3571,30 @@ bool AuExpManager::CopyDonorSound()
 		return root + L"\\content\\cars\\" + car + L"\\ui\\ui_car.json";
 	};
 
+	//Each install's global map, read once - the fallback search asks about every car
+	std::map<std::wstring, std::string> globals;
+
+	auto globalOf = [&globals](const std::wstring& root) -> const std::string&
+	{
+		std::map<std::wstring, std::string>::iterator found = globals.find(root);
+
+		if (found == globals.end())
+		{
+			found = globals.insert(std::make_pair(root,
+				ReadWholeFile(root + L"\\content\\sfx\\GUIDs.txt"))).first;
+		}
+
+		return found->second;
+	};
+
+	//A bank is only worth taking if its engine can be found again - see DonorGuidSource
+	auto resolvable = [&globalOf](const std::wstring& root, const std::wstring& car)
+	{
+		std::string prefix;
+		bool own = false;
+		return DonorGuidSource(root, car, globalOf(root), nullptr, prefix, own);
+	};
+
 	//WHAT THE USER ASKED FOR, FIRST. Every automatic choice below is a guess at which real
 	//car sounds closest to a described engine, and somebody who knows their own library
 	//beats that guess. The rev test still applies - a bank has no sound above its own top
@@ -3341,6 +3607,13 @@ bool AuExpManager::CopyDonorSound()
 			if (GetFileAttributesW(bankPath(roots[r], m_SoundDonorAsked).c_str())
 				== INVALID_FILE_ATTRIBUTES)
 			{
+				continue;
+			}
+
+			if (!resolvable(roots[r], m_SoundDonorAsked))
+			{
+				m_DonorRefused = FormatW(L"asked for %s but its sound map lists no engine event",
+					m_SoundDonorAsked.c_str());
 				continue;
 			}
 
@@ -3380,7 +3653,7 @@ bool AuExpManager::CopyDonorSound()
 		for (size_t r = 0; r < roots.size() && donor.empty(); r++)
 		{
 			if (GetFileAttributesW(bankPath(roots[r], candidates[c]).c_str())
-				== INVALID_FILE_ATTRIBUTES)
+				== INVALID_FILE_ATTRIBUTES || !resolvable(roots[r], candidates[c]))
 			{
 				continue;
 			}
@@ -3414,7 +3687,7 @@ bool AuExpManager::CopyDonorSound()
 			for (size_t r = 0; r < roots.size() && donor.empty(); r++)
 			{
 				if (GetFileAttributesW(bankPath(roots[r], highest[c]).c_str())
-					== INVALID_FILE_ATTRIBUTES)
+					== INVALID_FILE_ATTRIBUTES || !resolvable(roots[r], highest[c]))
 				{
 					continue;
 				}
@@ -3459,7 +3732,14 @@ bool AuExpManager::CopyDonorSound()
 				}
 
 				if (GetFileAttributesW(bankPath(roots[r], found.cFileName).c_str())
-					== INVALID_FILE_ATTRIBUTES)
+					== INVALID_FILE_ATTRIBUTES || !resolvable(roots[r], found.cFileName))
+				{
+					continue;
+				}
+
+				//Not another car this exporter wrote: its bank is borrowed already, or silent
+				if (GetFileAttributesW((cars + found.cFileName + L"\\geometry_report.txt").c_str())
+					!= INVALID_FILE_ATTRIBUTES)
 				{
 					continue;
 				}
@@ -3519,172 +3799,171 @@ bool AuExpManager::CopyDonorSound()
 
 	m_SoundDonor = donor;
 
-	//THE COPY GETS ITS OWN GUIDS.
+	//THE COPY KEEPS THE DONOR'S GUIDS - THE BANK IS COPIED BYTE FOR BYTE.
 	//
-	//A bank carries no car name, which is what makes borrowing one possible at all - the map
-	//beside it ties an event name to a GUID inside the bank. What renaming the file does NOT
-	//change is the GUIDs, so the copy and the car it came from are two banks claiming the
-	//same identifiers. Bring both to one session and FMOD is asked to resolve an event that
-	//two loaded banks answer to.
+	//It used to be given fresh ones: every GUID swapped in place inside the bank and the map
+	//written to match, so the copy and its donor would not answer to the same identifiers if
+	//both came to one session. That bank loaded and played on the development machine - which
+	//runs a CSP PREVIEW (0.3.0-preview736). On public CSP and plain AC it loads and then every
+	//event lookup fails with FMOD_ERR_EVENT_NOTFOUND: FMOD evidently keeps the GUIDs somewhere
+	//a byte swap does not reach, and the preview resolves events another way.
 	//
-	//Nobody had hit it, because nobody happens to bring a Countach to the same race. It is
-	//still wrong and it is cheap to fix: the GUIDs sit in the bank as plain 16-byte values,
-	//every occurrence inside the first 19 KB of metadata, and the 36 MB of audio behind it
-	//contains none. Each is replaced in place with a fresh one and the map written to match.
+	//Reported 2026-12-01 as "no engine sound for effectively everyone unless acTweaker made
+	//one". Reproduced here by dropping to CSP 0.2.11: the patched Aerovulpis was silent, and the
+	//same car with an untouched copy of the Ferrari 458's bank and its own GUIDs played. That is
+	//also what Content Manager's sound swap writes, and what hundreds of installed mod cars do.
 	//
-	//Measured on a Countach bank: 57 occurrences of 17 GUIDs, 912 bytes changed out of
-	//38.5 MB, file length identical, and the patched bank loads and plays in game.
+	//The cost is the old one, accepted: a car and its donor in the same session share
+	//identifiers. A silent engine on every player's car was far worse.
 	//
-	//The shared mixer is deliberately left alone - see the copy-through below.
-	std::vector<char> bankData;
-
-	{
-		std::ifstream bankIn(bankTarget.c_str(), std::ios::binary);
-
-		if (bankIn.is_open())
-		{
-			bankIn.seekg(0, std::ios::end);
-			const std::streamoff size = bankIn.tellg();
-			bankIn.seekg(0, std::ios::beg);
-
-			if (size > 0)
-			{
-				bankData.resize((size_t)size);
-				bankIn.read(&bankData[0], size);
-			}
-		}
-	}
-
-	size_t guidHits = 0;
-
+	//The shared mixer is left alone as before - see the copy-through below.
 	//Now the map. Without it the bank is present and silent - AC resolves events by GUID.
-	std::ifstream global((acRoot + L"\\content\\sfx\\GUIDs.txt").c_str());
+	//Read from wherever the donor's events are actually listed: the game's global map for a
+	//Kunos car, the car's own sfx/GUIDs.txt for a mod - see DonorGuidSource. Every pick above
+	//was checked against it, so this only fails if a file vanished mid-export.
+	std::string source, eventKey;
+	bool ownMap = false;
 
-	if (!global.is_open())
+	if (!DonorGuidSource(acRoot, donor, globalOf(acRoot), &source, eventKey, ownMap))
 	{
 		return true;
 	}
 
+	m_SoundMapOwn = ownMap;
+
 	//UTF-8, because a car name can carry anything the user typed
-	std::string carUtf8, carLower;
+	const std::string carUtf8 = WideToUtf8(carName);
+	std::string carLower = carUtf8;
+
+	for (size_t i = 0; i < carLower.size(); i++)
 	{
-		const int need = WideCharToMultiByte(CP_UTF8, 0, carName.c_str(), -1,
-			nullptr, 0, nullptr, nullptr);
-
-		if (need > 1)
-		{
-			carUtf8.resize((size_t)need - 1);
-			WideCharToMultiByte(CP_UTF8, 0, carName.c_str(), -1,
-				&carUtf8[0], need, nullptr, nullptr);
-		}
-
-		carLower = carUtf8;
-
-		for (size_t i = 0; i < carLower.size(); i++)
-		{
-			carLower[i] = (char)tolower((unsigned char)carLower[i]);
-		}
+		carLower[i] = (char)tolower((unsigned char)carLower[i]);
 	}
 
-	std::string donorUtf8;
+	const std::string bankKey = "bank:/" + WideToUtf8(donor);
+
+	//The donor's own GUID, unchanged - see the note above about why they are no longer swapped
+	auto rename = [](const std::string& guid) -> std::string
 	{
-		const int need = WideCharToMultiByte(CP_UTF8, 0, donor.c_str(), -1,
-			nullptr, 0, nullptr, nullptr);
+		return guid;
+	};
 
-		if (need > 1)
-		{
-			donorUtf8.resize((size_t)need - 1);
-			WideCharToMultiByte(CP_UTF8, 0, donor.c_str(), -1,
-				&donorUtf8[0], need, nullptr, nullptr);
-		}
-	}
-
-	const std::string bankKey = "bank:/" + donorUtf8;
-	const std::string eventKey = "event:/cars/" + donorUtf8 + "/";
-
-	std::string out;
-	std::string line;
-
-	while (std::getline(global, line))
+	auto eachLine = [](const std::string& text, const std::function<void(const std::string&, const std::string&, const std::string&)>& visit)
 	{
-		while (!line.empty() && (line[line.size() - 1] == '\r' || line[line.size() - 1] == '\n'))
+		size_t at = 0;
+
+		while (at < text.size())
 		{
-			line.resize(line.size() - 1);
-		}
+			size_t end = text.find('\n', at);
 
-		const size_t space = line.find(' ');
-
-		if (space == std::string::npos)
-		{
-			continue;
-		}
-
-		const std::string guid = line.substr(0, space);
-		const std::string path = line.substr(space + 1);
-
-		//Shared by every car, copied untouched
-		if (path == "bank:/common"
-			|| path.compare(0, 5, "bus:/") == 0
-			|| path.compare(0, 5, "vca:/") == 0)
-		{
-			out += line + "\n";
-			continue;
-		}
-
-		//A FRESH GUID FOR ANYTHING THAT IS THIS CAR'S. Generated once per entry, written
-		//into the map here and into the bank itself below, so the copy stops answering to
-		//the donor's identifiers. Falls back to the donor's own GUID if anything about the
-		//generation or the parse fails - a car that shares GUIDs still works, and one whose
-		//map and bank disagree does not.
-		std::string useGuid = guid;
-
-		if (!bankData.empty() && (path == bankKey
-			|| path.compare(0, eventKey.size(), eventKey) == 0))
-		{
-			GUID before, after;
-
-			if (ParseGuidText(guid, &before) && CoCreateGuid(&after) == S_OK)
+			if (end == std::string::npos)
 			{
-				const size_t hits = ReplaceGuidBytes(bankData, before, after);
+				end = text.size();
+			}
 
-				if (hits > 0)
-				{
-					useGuid = GuidToText(after);
-					guidHits += hits;
-				}
+			std::string line = text.substr(at, end - at);
+			at = end + 1;
+
+			while (!line.empty() && (line[line.size() - 1] == '\r' || line[line.size() - 1] == '\n'))
+			{
+				line.resize(line.size() - 1);
+			}
+
+			const size_t space = line.find(' ');
+
+			if (space != std::string::npos)
+			{
+				visit(line, line.substr(0, space), line.substr(space + 1));
 			}
 		}
+	};
 
-		//The donor's bank, re-pointed at this car - both spellings, as CM's repair writes
-		if (path == bankKey)
+	auto shared = [](const std::string& path)
+	{
+		return path == "bank:/common" || path.compare(0, 5, "bus:/") == 0
+			|| path.compare(0, 5, "vca:/") == 0;
+	};
+
+	std::string out;
+
+	//THE SHARED ENTRIES, from the game's own list whenever there is one - identical for every
+	//car, verified against a working car's file, and a mod's own map may leave some out.
+	const std::string& global = globalOf(acRoot);
+	const bool sharedFromGlobal = !global.empty();
+
+	if (sharedFromGlobal)
+	{
+		eachLine(global, [&](const std::string& line, const std::string&, const std::string& path)
 		{
-			out += useGuid + " bank:/" + carUtf8 + "\n";
-			out += useGuid + " bank:/" + carLower + "\n";
-			continue;
+			if (shared(path))
+			{
+				out += line + "\n";
+			}
+		});
+	}
+
+	std::set<std::string> banksWritten;
+
+	eachLine(source, [&](const std::string& line, const std::string& guid, const std::string& path)
+	{
+		if (shared(path))
+		{
+			if (!sharedFromGlobal)
+			{
+				out += line + "\n";
+			}
+
+			return;
 		}
 
-		//And each of its events
+		//The donor's bank. In the global map it is the one line named after the donor; in a
+		//mod's own map it is whatever bank it lists, under whatever name it was built with.
+		const bool isBank = ownMap
+			? (path.compare(0, 6, "bank:/") == 0)
+			: (path == bankKey);
+
+		if (isBank)
+		{
+			const std::string useGuid = rename(guid);
+
+			//Re-pointed at this car - both spellings, as CM's repair writes
+			if (banksWritten.insert(useGuid).second)
+			{
+				out += useGuid + " bank:/" + carUtf8 + "\n";
+				out += useGuid + " bank:/" + carLower + "\n";
+			}
+
+			return;
+		}
+
+		//And each of its events - IN BOTH SPELLINGS, like the bank.
+		//
+		//AC lowercases a car's folder name before it asks for anything: the log loads
+		//`content/cars/djadania foxworks aerovulpis/sfx/djadania foxworks aerovulpis.bank`.
+		//The bank line was always written twice for that reason, but the events only under the
+		//folder's own capitals - so AC asked for event:/cars/djadania .../engine_ext, the map
+		//only knew event:/cars/Djadania .../engine_ext, and FMOD answered
+		//FMOD_ERR_EVENT_NOTFOUND. Every export has a capital somewhere in its name.
+		//
+		//Reported 2026-12-01 as "no engine sound for effectively everyone unless acTweaker made
+		//one" - and reproduced here only after dropping from CSP 0.3.0-preview736 to the public
+		//0.2.11. The preview matches regardless of case; public CSP and vanilla AC do not, which
+		//is why the development machine never heard the problem.
 		if (path.compare(0, eventKey.size(), eventKey) == 0)
 		{
-			out += useGuid + " event:/cars/" + carUtf8 + "/"
-				+ path.substr(eventKey.size()) + "\n";
+			const std::string useGuid = rename(guid);
+			const std::string event = path.substr(eventKey.size());
+
+			out += useGuid + " event:/cars/" + carUtf8 + "/" + event + "\n";
+
+			if (carLower != carUtf8)
+			{
+				out += useGuid + " event:/cars/" + carLower + "/" + event + "\n";
+			}
 
 			m_SoundEvents++;
 		}
-	}
-
-	//The patched bank goes back over the copy. Same length as it came in - every replacement
-	//is sixteen bytes for sixteen - so nothing in the file's structure has moved.
-	if (guidHits > 0)
-	{
-		std::ofstream bankOut(bankTarget.c_str(), std::ios::binary | std::ios::trunc);
-
-		if (bankOut.is_open())
-		{
-			bankOut.write(&bankData[0], (std::streamsize)bankData.size());
-			m_SoundGuidsPatched = guidHits;
-		}
-	}
+	});
 
 	std::ofstream guids((m_ExportDirectory + L"\\sfx\\GUIDs.txt").c_str(), std::ios::binary);
 
@@ -13037,13 +13316,55 @@ void AuExpManager::CaptureWheels(const AuCarExpWheelData& wheelData, bool isFron
 	m_WheelMirrorUsed[isFront ? 0 : 1][0] = mirror[0];
 	m_WheelMirrorUsed[isFront ? 0 : 1][1] = mirror[1];
 
+	//THE TYRE IS TURNED ROUND, NOT MIRRORED.
+	//
+	//A rim is handed - spokes can sweep one way - so Automation asks for one side to be a
+	//mirror image, and the rim gets exactly that. A tyre is not: on a real car the left tyre is
+	//the same tyre as the right, rotated half a turn about the vertical, so the writing on its
+	//sidewall still reads forwards. Mirrored, it read backwards. Reported 2026-12-01 as
+	//"GOODYEAR" coming out "RAEYDOOG" down one side of a player's car. Mirroring also flipped
+	//the handedness of the tread's normal map, so the relief was inverted on that side too.
+	//
+	//Half a turn about y through the tyre's own centre: x and z negate about it, y is kept, and
+	//because a rotation keeps handedness the winding stays as it is. The tyre is symmetric about
+	//the hub in x (captured -0.1226..+0.1226), so it lands exactly where the mirror put it.
+	float tyreZLo = 1e9f, tyreZHi = -1e9f;
+
+	for (size_t c = 0; c < captured.size(); c++)
+	{
+		if (captured[c].name.find("TYRE") == std::string::npos)
+		{
+			continue;
+		}
+
+		for (size_t v = 0; v < captured[c].vertices.size(); v++)
+		{
+			if (captured[c].vertices[v].pz < tyreZLo) tyreZLo = captured[c].vertices[v].pz;
+			if (captured[c].vertices[v].pz > tyreZHi) tyreZHi = captured[c].vertices[v].pz;
+		}
+	}
+
+	const float tyreZ2 = tyreZLo <= tyreZHi ? tyreZLo + tyreZHi : 0.0f;
+
 	for (int side = 0; side < 2; side++)
 	{
 		for (size_t c = 0; c < captured.size(); c++)
 		{
 			AuExpKn5::MeshPart part = captured[c];
 
-			if (mirror[side])
+			if (mirror[side] && part.name.find("TYRE") != std::string::npos)
+			{
+				for (size_t v = 0; v < part.vertices.size(); v++)
+				{
+					part.vertices[v].px = -part.vertices[v].px;
+					part.vertices[v].pz = tyreZ2 - part.vertices[v].pz;
+					part.vertices[v].nx = -part.vertices[v].nx;
+					part.vertices[v].nz = -part.vertices[v].nz;
+					part.vertices[v].tx = -part.vertices[v].tx;
+					part.vertices[v].tz = -part.vertices[v].tz;
+				}
+			}
+			else if (mirror[side])
 			{
 				//Mirroring reverses handedness, so the winding has to come back with it or
 				//the whole wheel renders inside out. This is the same trap the generated
@@ -17188,6 +17509,12 @@ void AuExpManager::SavePlaceholderModel()
 						<< L" - fell back to the automatic pick\n";
 				}
 
+				if (m_SoundReplacedOld)
+				{
+					report << L"  sound: REPLACED the bank already in sfx - an exporter before 0.2.2 "
+						L"gave it new GUIDs, and on public CSP and plain AC such a bank plays no engine\n";
+				}
+
 				if (!m_DonorReason.empty())
 				{
 					report << L"  sound donor chosen on: " << m_DonorReason.c_str() << L"\n";
@@ -17196,7 +17523,18 @@ void AuExpManager::SavePlaceholderModel()
 				report << L"  sound: bank borrowed from " << m_SoundDonor.c_str()
 					<< L" (" << m_EngineLitres << L" litres, engine revs to "
 					<< m_EngineRpmLimit << L", that bank covers " << m_DonorRpm
-					<< L"), " << m_SoundEvents << L" events re-pointed in sfx/GUIDs.txt\n";
+					<< L"), " << m_SoundEvents << L" events re-pointed in sfx/GUIDs.txt"
+					<< (m_SoundMapOwn ? L" (from the donor's own sfx/GUIDs.txt - a mod car)" : L"")
+					<< L"\n";
+
+				//NO EVENTS MEANS NO ENGINE. The bank is there and loads, but nothing in the map
+				//points at it - how players without the right Kunos DLC got a silent engine
+				//until 2026-12-01.
+				if (m_SoundEvents == 0)
+				{
+					report << L"    WARNING: no engine events were found for that bank, so the "
+						L"engine will be silent - name a donor in the exporter settings\n";
+				}
 
 				if (m_SoundRpmShort)
 				{

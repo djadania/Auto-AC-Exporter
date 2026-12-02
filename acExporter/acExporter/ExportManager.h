@@ -363,6 +363,8 @@ public:
 	//Borrows a sound bank from a car the user already owns, and writes the GUID map that
 	//points it at this car. Nothing Kunos ever ships with the exporter.
 	bool CopyDonorSound();
+	bool IsOldRenamedBank(const std::wstring& guidsPath, const std::wstring& carName,
+		const std::vector<std::wstring>& roots);
 	bool WriteSilentSound();
 	static bool LoadBinaryResource(int id, const void** data,
 		unsigned int* size);
@@ -589,6 +591,8 @@ private:
 	size_t m_SoundGuidsPatched = 0;
 	bool m_KeptSoundScript = false;
 	int m_SoundEvents = 0;
+	bool m_SoundMapOwn = false;
+	bool m_SoundReplacedOld = false;
 	bool m_SoundKept = false;
 
 	//What the user typed in the Steering Lock box, or 0 for "work it out"

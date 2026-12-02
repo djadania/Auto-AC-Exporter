@@ -11,6 +11,7 @@
 #include <cmath>
 #include <fstream>
 #include <map>
+#include <set>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -2339,6 +2340,23 @@ namespace
 	}
 
 
+	//TEXTURES WHOSE BYTES ARE BLUE-GREEN-RED WHATEVER THEIR FORMAT SAYS.
+	//
+	//Automation's livery editor hands its result over as RenderedLiveryMaterial: a 4096 square
+	//render labelled A8B8G8R8, with a normal and roughness/metal maps labelled the same. Read
+	//as that label says - red first - a player's jeep came out with its blue and cyan stripes
+	//yellow and red, and the door blotchy, because the normal map's sideways and outward
+	//components traded places too (reported 2026-12-01). The bytes are in the same B,G,R,A
+	//order as every A8R8G8B8 texture, whose decoding is confirmed by the reds of a custom-image
+	//badge coming out red.
+	//
+	//Scoped to the livery's own textures rather than to the format, because the STAMP map is
+	//also labelled A8B8G8R8 and its channels have been confirmed cutting correctly in game as
+	//read - so the label is right for that texture and wrong for the livery's. Filled by
+	//WriteCarModel before anything is decoded.
+	std::set<const AuCarExpTexture*> g_BgraTextures;
+
+
 	//Decodes any texture Automation hands over into straight RGBA. Returns false for a
 	//format that is not handled, which leaves the material on its flat tint rather than
 	//painting it with nonsense.
@@ -2371,7 +2389,8 @@ namespace
 		if (packed)
 		{
 			const bool swapped =
-				format == AuCarExpPixelFormat_A8B8G8R8 || format == AuCarExpPixelFormat_X8B8G8R8;
+				(format == AuCarExpPixelFormat_A8B8G8R8 || format == AuCarExpPixelFormat_X8B8G8R8)
+				&& g_BgraTextures.find(texture) == g_BgraTextures.end();
 
 			const bool hasAlpha =
 				format == AuCarExpPixelFormat_A8R8G8B8 || format == AuCarExpPixelFormat_A8B8G8R8;
@@ -2674,9 +2693,11 @@ namespace
 		outMask.assign((size_t)outWidth * outHeight, 255);
 
 		//Which byte of the pixel holds the channel we were asked for. The A8B8G8R8 family
-		//swaps red and blue round; alpha stays put in both.
+		//swaps red and blue round; alpha stays put in both. Not for the livery's textures,
+		//which are blue-green-red whatever they are labelled - see g_BgraTextures.
 		const bool swapped =
-			format == AuCarExpPixelFormat_A8B8G8R8 || format == AuCarExpPixelFormat_X8B8G8R8;
+			(format == AuCarExpPixelFormat_A8B8G8R8 || format == AuCarExpPixelFormat_X8B8G8R8)
+			&& g_BgraTextures.find(texture) == g_BgraTextures.end();
 
 		int byteIndex = 3;
 
@@ -4569,9 +4590,30 @@ namespace
 			lower[i] = (char)tolower((unsigned char)lower[i]);
 		}
 
-		return m.diffuseTexture == nullptr
+		//NOT ON A STAMPED PANEL - see ShadeClassOf, which makes that carbon instead
+		return m.diffuseTexture == nullptr && !m.stamped
 			&& (lower.find("aramidfibre") != std::string::npos
 				|| lower.find("carbonfibre") != std::string::npos);
+	}
+
+
+	//A carbon PAINT on a panel the stamp cuts. See ShadeClassOf.
+	bool IsStampedFibrePaint(const AuExpKn5::Material& m)
+	{
+		if (!m.stamped || m.diffuseTexture != nullptr)
+		{
+			return false;
+		}
+
+		std::string lower = m.name;
+
+		for (size_t i = 0; i < lower.size(); i++)
+		{
+			lower[i] = (char)tolower((unsigned char)lower[i]);
+		}
+
+		return lower.find("aramidfibre") != std::string::npos
+			|| lower.find("carbonfibre") != std::string::npos;
 	}
 
 
@@ -4608,6 +4650,24 @@ namespace
 		//This can only ever REMOVE a carbon classification, so nothing that renders correctly
 		//today can start rendering as carbon because of it.
 		if (mn.find("Carbon") != std::string::npos && m.weaveTexture != nullptr)
+		{
+			return "carbon";
+		}
+
+		//A CARBON PAINT THE STAMP CUTS IS CARBON, NOT PAINT.
+		//
+		//A carbon paint (a workshop `M_AramidFibre`, no picture of its own) keeps its weave in
+		//the paint shader's detail map, tiled over whatever uv the mesh carries. On a panel the
+		//stamp cuts, that uv is the STAMP's - a flat projection across the whole car - so on any
+		//face running along the projection the weave smears into streaks, and the tiling needed
+		//to hit 87.5 repeats a metre came out at x672 to x2148. Reported 2026-12-01 on a
+		//player's car as streaked pillars and wheel arches.
+		//
+		//Automation's own carbon never had this: it is drawn as a twill and BAKED into the
+		//stamp's space, sampled through the panel's own uv0 (section 2b), so the cut and an
+		//unsmeared weave live in one texture. The same route serves the carbon paint. Panels
+		//with no stamp keep the carbon-paint route, which looks right as it is.
+		if (IsStampedFibrePaint(m))
 		{
 			return "carbon";
 		}
@@ -6134,6 +6194,30 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 
 	const Bounds bounds = Fallback(rawBounds);
 	const bool haveGeometry = geometry.IsValid();
+
+	//The livery's textures are read blue-green-red - see g_BgraTextures
+	g_BgraTextures.clear();
+
+	for (size_t i = 0; i < model.materials.size(); i++)
+	{
+		if (model.materials[i].name.find("RenderedLivery") == std::string::npos)
+		{
+			continue;
+		}
+
+		const AuCarExpTexture* own[] = { model.materials[i].diffuseTexture,
+			model.materials[i].normalTexture, model.materials[i].opacityTexture,
+			model.materials[i].roughTexture, model.materials[i].metalTexture,
+			model.materials[i].aoTexture };
+
+		for (const AuCarExpTexture* t : own)
+		{
+			if (t != nullptr && t != model.stampTexture)
+			{
+				g_BgraTextures.insert(t);
+			}
+		}
+	}
 
 	//Half the track unless the hubs said otherwise - see the note where the planes are worked
 	//out. Automation's rear track figure put the rear wheels 3 cm inside where its own rear
