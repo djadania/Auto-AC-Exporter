@@ -319,20 +319,75 @@ AuCarExpErrorCode AuCarExportDLL::GetRequiredBoolData(AuCarExpArray<AuCarExpUIBo
 }
 
 
-//Set by InitSteamData, which Automation calls before this plugin's own BeginExport and
-//therefore before there is a manager to record it on. See the note on InitSteamData.
-static bool g_SteamInitCalled = false;
+//ASKED BEFORE THE EXPORT STARTS (SDK interface 32): a heading and a message, and Automation
+//shows them as an OK/Cancel dialog. Empty strings mean no dialog.
+//
+//Used the way the BeamNG exporter uses it - a warning that the car is already there and will be
+//overwritten. Re-exporting over the top is the normal way to update a car, so this only says
+//what is lost: changes made to the folder since, and Content Manager's LODs, which are made
+//from the old model and go on showing it at a distance until regenerated.
+//
+//Runs before BeginExport, so it must not depend on Init. The manager is only borrowed for the
+//export root; FolderNameFor is the same rule BeginExport uses, so it checks the same folder.
+AuCarExpErrorCode AuCarExportDLL::GetDialogData(AuCarExpUIDialogData* retDialogData, wchar_t const* locale, const AuCarExpCarData* carData)
+{
+	if (retDialogData == nullptr || carData == nullptr)
+	{
+		return AuCarExpErrorCode_Success;
+	}
+
+	AuExpManager::CreateInstance();
+
+	std::wstring folder;
+
+	if (AuExpManager::Instance()->GetExportDirectory(folder) != AuCarExpErrorCode_Success)
+	{
+		return AuCarExpErrorCode_Success;
+	}
+
+	const std::wstring name = AuExpManager::FolderNameFor(carData);
+	folder += L"\\";
+	folder += name;
+
+	const DWORD att = GetFileAttributesW(folder.c_str());
+
+	if (att == INVALID_FILE_ATTRIBUTES || !(att & FILE_ATTRIBUTE_DIRECTORY))
+	{
+		return AuCarExpErrorCode_Success;
+	}
+
+	//Content Manager names its LODs <something>_lod_<letter>.kn5 beside the main model
+	WIN32_FIND_DATAW found;
+	const HANDLE lods = FindFirstFileW((folder + L"\\*_lod_*.kn5").c_str(), &found);
+	const bool hasLods = lods != INVALID_HANDLE_VALUE;
+
+	if (hasLods)
+	{
+		FindClose(lods);
+	}
+
+	std::wstring message = L"\"" + name + L"\" has been exported before. Exporting again "
+		L"overwrites it, and anything changed in that car folder since - in acTweaker or by "
+		L"hand - goes back to how this export writes it.";
+
+	if (hasLods)
+	{
+		message += L"\n\nIt also has LODs made by Content Manager. They are built from the old "
+			L"model and will keep showing it at a distance until you regenerate them.";
+	}
+
+	wcsncpy_s(retDialogData->Heading, AuCarExpUIDialogData::HEADING_STRING_LENGTH + 1,
+		L"Overwrite this car?", _TRUNCATE);
+	wcsncpy_s(retDialogData->Message, AuCarExpUIDialogData::MESSAGE_STRING_LENGTH + 1,
+		message.c_str(), _TRUNCATE);
+
+	return AuCarExpErrorCode_Success;
+}
 
 AuCarExpErrorCode AuCarExportDLL::BeginExport(const AuCarExpCarData* carData, AuCarExpArray<wchar_t>& retDir, unsigned int* retFlags)
 {
 	AuExpManager::CreateInstance();
 	AuCarExpErrorCode error = AuExpManager::Instance()->Init(carData);
-
-	//Handed over HERE, because InitSteamData ran before this manager existed
-	if (g_SteamInitCalled)
-	{
-		AuExpManager::Instance()->NoteSteamInit();
-	}
 
 	//tell Automation which directory the plugin will be exporting files to (so this can be displayed in a message to the user):
 	std::wstring ExportDirectory;
@@ -419,48 +474,9 @@ AuCarExpErrorCode AuCarExportDLL::AddFixtureMeshes(const AuCarExpArray<AuCarExpM
 	return AuCarExpErrorCode_Success;
 }
 
-//THE OTHER ENTRY POINT THE SDK DOES NOT DECLARE, AND THE ONLY ONE WE WERE MISSING.
-//
-//Compared the export tables of both plugins directly. They are identical - same 31 names,
-//same order, both reporting interface version 29 (`mov eax, 0x1D; ret` in
-//AuCarExpDLLInterface, byte for byte the same) - EXCEPT that the BeamNG exporter also
-//exports InitSteamData and we did not.
-//
-//That is the only observable difference between a plugin Automation hands engine samples to
-//and one it does not, so it is worth ruling out. It costs one export and does nothing.
-//
-//Nothing is known about the signature. That is safe here: every documented call in this SDK
-//is __cdecl, where the CALLER cleans the stack, so a function that ignores its arguments
-//cannot corrupt anything however many it was passed. If Automation wants real Steam workshop
-//data out of this, it will have to ask twice.
-//
-//AUTOMATION REALLY DOES CALL IT - and CRASHED THE GAME proving it. The first version asked
-//AuExpManager::Instance() to record the fact, and the call stack came back as
-//
-//    acExporter_x64!InitSteamData()
-//    AutomationGame!UAuCarExportManager::BeginExport()
-//    EXCEPTION_ACCESS_VIOLATION writing address 0x0000000000000000
-//
-//Automation calls this from INSIDE BeginExport, before the plugin's own BeginExport runs and
-//therefore before CreateInstance has ever been called: Instance() was null and writing a flag
-//through it wrote to address zero. So the entry point is real and used - it just runs earlier
-//than anything else here.
-//
-//A file static is the only safe place for it. Nothing in this function may touch the manager.
-extern "C"
-{
-	namespace AuCarExportDLL
-	{
-		__declspec(dllexport) AuCarExpErrorCode __cdecl InitSteamData();
-	}
-}
-
-AuCarExpErrorCode AuCarExportDLL::InitSteamData()
-{
-	g_SteamInitCalled = true;
-
-	return AuCarExpErrorCode_Success;
-}
+//InitSteamData USED TO BE EXPORTED HERE, an entry point the SDK never declared, copied because
+//the BeamNG exporter had it. Automation called it from inside BeginExport, before the plugin's
+//own BeginExport. Gone from the BeamNG exporter with SDK interface 32 (2026-12-17), so gone here.
 
 
 //AN ENTRY POINT THE SDK DOES NOT DECLARE.
@@ -495,7 +511,7 @@ extern "C"
 AuCarExpErrorCode AuCarExportDLL::AddEngineSamples(const void* samples, unsigned int count)
 {
 	//GUARDED, because an entry point the SDK does not declare comes with no promise about
-	//WHEN it is called. InitSteamData above proved that the hard way: Automation called it
+	//WHEN it is called. InitSteamData (removed, see above) proved that the hard way: Automation called it
 	//before BeginExport, while Instance() was still null, and writing through it crashed the
 	//game. Nothing says this one is different. It was the only other undeclared export still
 	//dereferencing the manager unchecked.
@@ -545,12 +561,13 @@ AuCarExpErrorCode  AuCarExportDLL::AddEngineMeshInstance(const AuCarExpMeshInsta
 
 //Export an exhaust line
 //meshes will include piping, catalytic converter, mufflers and exhaust tip fixture (if present)
-AuCarExpErrorCode  AuCarExportDLL::AddExhaust(const AuCarExpArray<AuCarExpMesh*>& meshes, const AuCarExpArray<AuCarExpVector>& points)
+//endsInOutlet: will be true if the line ends at an exhaust tip, false if it converges with another exhaust line
+AuCarExpErrorCode  AuCarExportDLL::AddExhaust(const AuCarExpArray<AuCarExpMesh*>& meshes, const AuCarExpArray<AuCarExpVector>& points, bool endsInOutlet)
 {
 	//The PATH, always - it is free, and it is the only thing that finds the tailpipe on a car
 	//whose exhaust is not a separate EFT_EXHAUST fixture. The meshes below are still gated by
 	//the checkbox, because that is about geometry rather than about where the pipe ends.
-	AuExpManager::Instance()->CaptureExhaustPath(points);
+	AuExpManager::Instance()->CaptureExhaustPath(points, endsInOutlet);
 
 
 	for (unsigned int i = 0; i < meshes.GetCount(); i++)

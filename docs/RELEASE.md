@@ -195,6 +195,13 @@ Fixes: engine sound on public CSP (donor bank copied untouched; old renamed bank
 re-export; events in both spellings), mod-car sound donors, old-fixture (RenderedLiveryMaterial) colours, mirrored
 tyre lettering, carbon paint on stamped panels. See STATE.md.
 
+**0.2.3 - 2026-12-02.** Public commit `413a88b`, tag `v0.2.3`. Zip `acExporter-0.2.3.zip`,
+16,678,148 bytes, SHA-256 `9af345ac5bd6b694ffc5caba6b26a4dff9399d4c4ba865aa1afe0024f204f309`, with
+`acExporter-0.2.3.zip.sha256` attached beside it (acTweaker's updater refuses a release without it).
+New: vertex AO for CSP (default on), acTweaker Updates tab; metallic paint from Automation's
+metal/roughness; 3D and interior fixtures no longer cut by the body stamp. The first release the
+updater can install; 0.2.2 users still update by hand once. See STATE.md.
+
 **Publishing a change between releases** (README, docs):
 
 ```

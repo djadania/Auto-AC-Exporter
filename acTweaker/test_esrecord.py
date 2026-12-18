@@ -137,10 +137,26 @@ def check_recording(root):
             check_that('and it made positive torque at full throttle',
                        got['torque'] > 0, got['torque'])
 
-            #: THE PATH LIMIT IS A FIXED 256-BYTE FIELD, so an over-long name must be
-            #: refused rather than silently truncated into a file written somewhere else.
-            raises('an over-long output path is refused',
+            #: THE PATH LIMIT IS A FIXED 256-BYTE FIELD. A path past it is recorded in a
+            #: temporary folder and moved; one that cannot exist at all must be refused with
+            #: our error rather than silently truncated into a file written somewhere else.
+            raises('an impossible output path is refused',
                    lambda: rec.record(os.path.join(out, 'x' * 300 + '.wav'), 2000, 100))
+
+            #: ACCENTED LETTERS (GitHub issue #1). The library reads paths in the Windows
+            #: code page; sent as UTF-8, a car folder with a "ç" in it failed every sample.
+            accented = os.path.join(out, 'BaguetteDePain Française', 'V6_800_0.wav')
+            got = rec.record(accented, 800, 0, length=1)
+            check_that('a folder with an accented letter records', os.path.isfile(accented), got)
+
+            #: And letters no code page here holds go by way of a temporary folder.
+            foreign = os.path.join(out, '日本 Ж', 'V6_800_0.wav')
+            got = rec.record(foreign, 800, 0, length=1)
+            check_that('a folder outside the code page records too', os.path.isfile(foreign), got)
+            check('native_path keeps the code page, not UTF-8',
+                  esrecord.native_path('Française'), 'Française'.encode('mbcs'))
+            check('and refuses what the code page cannot say',
+                  esrecord.native_path('日本'), None)
 
             #: THE GUARD. A generated engine can compile, load, record and install without
             #: ever having fired - it is being motored, and the noise of that is plausible

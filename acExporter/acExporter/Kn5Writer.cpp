@@ -9091,7 +9091,8 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 		{
 			emissive3[0] = emissive3[1] = emissive3[2] = 0.06f;
 		}
-		else if ((model.materials[i].emissiveTint & 0xFFFFFFu) != 0u && !glass)
+		else if ((model.materials[i].emissiveTint & 0xFFFFFFu) != 0u && !glass
+			&& model.materials[i].emissiveMultiplier > 0.0f)
 		{
 			//A MATERIAL THAT GLOWS BECAUSE AUTOMATION SAYS SO.
 			//
@@ -9117,16 +9118,25 @@ bool AuExpKn5::WriteCarModel(const wchar_t* fullFilename, const Model& model,
 			//quartiles at 2.0 and 3.3 - the abarth's INT_Display is (3,3,3), the giulia's (2,2,2).
 			//The forties and higher in that set are rev-limiter LEDs and decals meant to burn
 			//out, which is not what an unknown modded material should be assumed to be.
+			//
+			//AUTOMATION'S OWN STRENGTH, since SDK interface 32: GetEmmissiveMultiplier, 1 unless a
+			//material asks to glow harder or softer. It scales Kunos' level rather than replacing
+			//it, so an ordinary glowing material still lands at 2.5. Zero means it does not glow.
+			//Clamped at 8x (20 in AC), the top of what Kunos use for LEDs - the range Automation
+			//hands out is not documented, and a stray large figure should not burn a car white.
 			const unsigned int tint = model.materials[i].emissiveTint;
 			const float level = 2.5f;
+			const float strength = model.materials[i].emissiveMultiplier < 8.0f
+				? model.materials[i].emissiveMultiplier : 8.0f;
 
-			emissive3[0] = (float)((tint >> 16) & 0xFF) / 255.0f * level;
-			emissive3[1] = (float)((tint >> 8) & 0xFF) / 255.0f * level;
-			emissive3[2] = (float)(tint & 0xFF) / 255.0f * level;
+			emissive3[0] = (float)((tint >> 16) & 0xFF) / 255.0f * level * strength;
+			emissive3[1] = (float)((tint >> 8) & 0xFF) / 255.0f * level * strength;
+			emissive3[2] = (float)(tint & 0xFF) / 255.0f * level * strength;
 
-			char note[48];
-			sprintf_s(note, "%sglows: emissive %06X at %.1f",
-				model.materials[i].glossNote[0] != 0 ? "; " : "", tint & 0xFFFFFFu, level);
+			char note[128];
+			sprintf_s(note, "%sglows: emissive %06X at %.1f (Automation x%.2f)",
+				model.materials[i].glossNote[0] != 0 ? "; " : "", tint & 0xFFFFFFu,
+				level * strength, model.materials[i].emissiveMultiplier);
 			strncat_s(model.materials[i].glossNote, note, _TRUNCATE);
 		}
 

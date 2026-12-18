@@ -75,6 +75,26 @@ DEFAULT_PRERUN = 100
 #: somewhere unintended.
 MAX_OUTPUT = 255
 
+
+def native_path(path):
+    """`path` as the bytes the library opens it by, or None when it cannot be passed at all.
+
+    THE SYSTEM CODE PAGE, NOT UTF-8. The library opens its output with Windows' narrow file
+    API, which reads the bytes in the ANSI code page. Sent as UTF-8, any accented letter
+    turned into two wrong characters and every sample failed - a car folder named
+    "... Française ..." gave "The library refused to record 800 rpm at 0% throttle" for all
+    forty (GitHub issue #1, 2026-12-02). 'mbcs' is strict here: a letter the code page has no
+    exact match for raises instead of being swapped for a look-alike that names another file.
+    """
+    try:
+        encoded = path.encode('mbcs')
+    except LookupError:                     # not Windows: no code page to speak of
+        encoded = path.encode('utf-8')
+    except UnicodeEncodeError:
+        return None
+
+    return encoded if len(encoded) <= MAX_OUTPUT else None
+
 #: How many simulation instances the library supports at once, from ESRecorder's own
 #: INSTANCE_COUNT. Asking for more than this is not slower, it is wrong.
 MAX_INSTANCES = 8
@@ -213,7 +233,7 @@ class Recorder(object):
 
         self.lib.ESRecord_Initialise(self.instance)
 
-        if not self.lib.ESRecord_Compile(self.instance, script.encode('utf-8')):
+        if not self.lib.ESRecord_Compile(self.instance, native_path(script) or script.encode('utf-8')):
             raise RecordError('engine-sim could not compile %s. The generated engine.mr has '
                               'an error in it - es/error_log0.log says what.' % script)
 
@@ -240,23 +260,44 @@ class Recorder(object):
         #: two workers both saw the folder missing, both created it, and the loser raised.
         os.makedirs(folder, exist_ok=True)
 
-        encoded = target.encode('utf-8')
+        #: A path the library cannot open - a letter outside the system code page, or longer
+        #: than its 256-byte field - is recorded in a temporary folder and moved into place.
+        native = native_path(target)
+        written, scratch = target, None
 
-        if len(encoded) > MAX_OUTPUT:
-            raise RecordError('That output path is %d bytes and the library only accepts %d. '
-                              'Record somewhere with a shorter path.'
-                              % (len(encoded), MAX_OUTPUT))
+        if native is None:
+            scratch = tempfile.mkdtemp(prefix='esrecord-')
+            written = os.path.join(scratch, 'sample.wav')
+            native = native_path(written)
 
-        config = SampleConfig(
-            overrideRevlimit=1 if override_revlimit else 0,
-            prerunCount=prerun, rpm=int(rpm), throttle=int(throttle),
-            frequency=frequency, length=length, output=encoded)
+            if native is None:
+                shutil.rmtree(scratch, ignore_errors=True)
+                raise RecordError('The recording library cannot open a file in %s, nor in the '
+                                  'temporary folder %s - it only understands paths in the '
+                                  'Windows code page, up to %d bytes.'
+                                  % (folder, tempfile.gettempdir(), MAX_OUTPUT))
 
-        result = self.lib.ESRecord_Record(self.instance, config)
+        try:
+            config = SampleConfig(
+                overrideRevlimit=1 if override_revlimit else 0,
+                prerunCount=prerun, rpm=int(rpm), throttle=int(throttle),
+                frequency=frequency, length=length, output=native)
 
-        if not result.success or not os.path.isfile(target):
-            raise RecordError('The library refused to record %d rpm at %d%% throttle.'
-                              % (rpm, throttle))
+            result = self.lib.ESRecord_Record(self.instance, config)
+
+            if not result.success or not os.path.isfile(written):
+                raise RecordError('The library refused to record %d rpm at %d%% throttle.'
+                                  % (rpm, throttle))
+
+            if scratch:
+                try:
+                    shutil.move(written, target)
+                except OSError as e:
+                    raise RecordError('Recorded %d rpm at %d%% throttle, but could not put it '
+                                      'at %s: %s' % (rpm, throttle, target, e))
+        finally:
+            if scratch:
+                shutil.rmtree(scratch, ignore_errors=True)
 
         return {'path': target, 'rpm': rpm, 'throttle': throttle,
                 'power': result.power, 'torque': result.torque,
@@ -327,7 +368,7 @@ class Recorder(object):
         for i in range(workers):
             self.lib.ESRecord_Initialise(i)
 
-            if not self.lib.ESRecord_Compile(i, script.encode('utf-8')):
+            if not self.lib.ESRecord_Compile(i, native_path(script) or script.encode('utf-8')):
                 raise RecordError('Could not prepare simulation instance %d.' % i)
 
         queue = list(points)

@@ -61,6 +61,15 @@ public:
 
 	AuCarExpErrorCode Init(const AuCarExpCarData* carData);
 
+	//The tyres' share of the body's rake, in metres of rear-over-front - see the note on it
+	float TyreRakeHeight() const;
+
+	//The folder this car exports into, cleaned for Windows - shared by Init and GetDialogData
+	static std::wstring FolderNameFor(const AuCarExpCarData* carData);
+
+	//Automation's "high resolution" export flag (SDK interface 32), for the report
+	bool m_HighResolution = false;
+
 	//Getting pixel data is a threaded operation within Automation, which means that we should not assume pixel data within these textures is complete until EndExport() is called
 	//So what we do is save the reference and save to file at the end of the export
 	void AddImage(const AuCarExpTexture* texture);
@@ -105,7 +114,9 @@ public:
 
 	//The exhaust LINE's points, which find the tailpipe on a car with no
 	//EFT_EXHAUST fixture. Called from AddExhaust, so it has to be reachable.
-	void CaptureExhaustPath(const AuCarExpArray<AuCarExpVector>& points);
+	//endsInOutlet is Automation's own answer (SDK interface 32) to whether the line's last
+	//point is a tailpipe or the junction where it joins another line.
+	void CaptureExhaustPath(const AuCarExpArray<AuCarExpVector>& points, bool endsInOutlet);
 
 
 	//Called once every path is in, because the test is whether ANOTHER path continues
@@ -166,6 +177,15 @@ public:
 	//residual is the template-to-mount offset and is expected to be small but not zero.
 	bool m_AlignmentByPosition = false;
 	float m_AlignmentResidual = 0.0f;
+
+	//The rest of the list-to-mesh transform, for a car whose fixture list comes over tilted
+	//against its meshes (a raked car - see BuildFixtureAlignment): the pitch in radians, about
+	//the origin, and the fore-and-aft offset in centimetres that goes with it. Zero on a level car.
+	float m_AlignmentPitch = 0.0f;
+	float m_AlignmentAlong = 0.0f;
+
+	//What that pitch moves a fixture-list point by, in metres: dy up, dz forward
+	void AlignmentPitchShift(const AuCarExpVector& listPoint, float& dy, float& dz) const;
 
 	//Metres added to both cameras' height when their fixture-list frame is not the vertices' -
 	//see the note where it is set, after MergeParts
@@ -353,10 +373,6 @@ public:
 	void SetEngineTurbo(bool turbo) { m_EngineTurbo = turbo; }
 	void SetEngineCylinders(int n) { m_EngineCylinders = n; }
 	void SetCylindersFrom(const wchar_t* text) { m_CylindersFrom = text; }
-
-	//Whether Automation called InitSteamData - recorded only so the report can say so
-	void NoteSteamInit() { m_SteamInit = true; }
-	bool m_SteamInit = false;
 
 	//How high a donor revs, from its ui_car.json torque curve - a bank has no sound above it
 	float DonorMaxRpm(const std::wstring& uiCarJson);
@@ -876,8 +892,13 @@ private:
 	//export-exhaust checkbox and these are not.
 	std::vector<std::vector<float> > m_ExhaustPaths;
 
-	//For the report - how many paths ended inside the system and were dropped
+	//Aligned with the two above: did Automation say this line ends at a tip?
+	std::vector<bool> m_ExhaustPathOutlet;
+
+	//For the report - how many paths ended inside the system and were dropped, and whether
+	//Automation's flag decided it or the geometric test had to
 	int m_ExhaustPathsDropped = 0;
+	bool m_ExhaustDroppedByFlag = false;
 
 
 	//The shift lights and dash screen Automation's race interiors carry

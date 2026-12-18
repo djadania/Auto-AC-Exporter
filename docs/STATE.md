@@ -68,6 +68,54 @@ was prepared, what ships, and how to make the next release is in `docs/RELEASE.m
   stamped panel streaked - its detail weave was tiled over the stamp's projected uv (x672 to
   x2148). Stamped carbon paint is now drawn as carbon and baked into stamp space like
   Automation's own carbon; unstamped carbon paint is unchanged.
+- **Tyre grip slider in acTweaker (2026-12-04, unreleased, for 0.2.4).** Players said slicks feel
+  low. Measured: at equal load our GT3 on Automation's hard race tyre has 15-20% less lateral grip
+  than Kunos' AMG GT3 on its hardest slick (1.26 vs 1.49 at 4500 N); the fleet's slick median DY_REF
+  is 1.56 against our 1.33-1.46. Thermal, pressure, falloff and slip angle are in line - the gap is
+  Automation's u_x. User chose (option 3): keep Automation's figure, add a per-car percent in
+  acTweaker (tyregrip.py / grippanel.py, -25..+30%): scales DX_REF/DY_REF/DX0/DY0 of every compound
+  but the benchmark, keeps the exported values in a comment so 0% restores exactly, refuses a car
+  shadowed by data.acd. test_gripadjust.py. Not tried in game yet.
+- **RIM_RADIUS is nominal + 1 inch (2026-12-04, 9ff6f2e, unreleased).** A player's 18 inch wheels
+  showed as 17: AC's convention (Kunos' comment, the SDK, the stock M4) adds an inch, readers take
+  it off. Inertia still uses nominal.
+- **Tyre rake from ground points, not radii (2026-12-17, unreleased).** The Void MK1 sat with its
+  rear buried: rear tyres 9.75 cm bigger in radius, but Automation had already put the rear hubs
+  9.74 cm higher, and the exporter added the difference again as 2.1 deg nose-down. The
+  Aerovulpis had the same. TyreRakeHeight now uses (front hub - radius) - (rear hub - radius)
+  when the radii differ by 5 mm or more, else 0 as before (matched tyres show 2-7 mm hub noise).
+  R271/truck-style level hubs give the same answer as the old rule. CONFIRMED in game on
+  the Void 2026-12-17 (fixture match and cameras too); Aerovulpis not yet re-checked.
+  Void's "active wing" is not Automation active aero (ActiveWing = None), only a WING marker -
+  user said to leave it. Open: test_caliperfit fails on the installed Envy Superduper Café, LF
+  caliper 7 vertices inside the disc (pads already clear), unrelated to the rake change.
+- **Fixture matcher fits a tilt (2026-12-17, unreleased).** Player report: no moving fixtures
+  moved. The Void MK1 (2.1 deg rake, rear tyres 10 cm bigger) matched 1 of 193 fixtures at a
+  datum of -32.9 cm: its fixture list comes over raked while the meshes are level. The vote now
+  fits pitch + fore-aft + vertical offset: Void 185/193 at -2.25 deg, Envy Superduper Café 0 -> 14/14
+  (0.7 cm fore-aft offset), Aerovulpis 75/75 unchanged. Cameras take the tilt too (the Void's had
+  been dropped 33 cm). tools/test_alignment.py. The Void's wing marker names fixture 105, a
+  mirrored 3D part beside the WING (104) - ask whether that is intended. UNTESTED IN GAME.
+- **SDK interface 32 (2026-12-17, Automation update; unreleased, needs 0.2.4).** Automation
+  refuses plugins not on the current interface, so 0.2.3 no longer loads. Headers updated from
+  AutomationStaff/ExporterSDK b552dbe; export table now identical to BeamNG's (32 entries).
+  New: GetDialogData asks "Overwrite this car?" when the folder exists, and mentions CM LODs if
+  any *_lod_*.kn5 are there (wording is a draft). AddExhaust's endsInOutlet now decides which
+  path ends are tailpipes; the geometric junction test is only the fallback. Glow is scaled by
+  GetEmmissiveMultiplier (0 = off, clamped 8x). InitSteamData removed (BeamNG dropped it).
+  IsHighResolution is printed in the report. UNTESTED IN GAME.
+- **Accented car names audited (2026-12-04, 5d2159d, unreleased).** Plugin file calls are all
+  wide, name conversions UTF-8, ui_car.json written as UTF-8 like Kunos'; acTweaker opens every
+  text file with an explicit encoding; zips flag UTF-8 names. Fixed on the way: folder names
+  ending in a space or dot (Windows trims them, the export path did not). CONFIRMED 2026-12-17: the
+  Envy Superduper Café (accented folder, name UTF-8 in ui_car.json) loads fine in AC. Before that, no
+  installed car had a non-ASCII folder, so whether AC itself loads one (and its FMOD sound
+  bank) and whether Automation hands Lua UTF-8 names are unknown until one real export.
+- **GitHub issue #1, "Make engine sound" fails at 800 rpm - FIXED on main 2026-12-02 (92e3391),
+  not released yet (needs 0.2.4).** All 40 samples refused: the car folder had a "ç" and the
+  recording library opens files with the narrow ANSI API, so UTF-8 paths broke. Now encoded in
+  the code page, else recorded in temp and moved. Reproduced and verified here; the player has
+  not confirmed. The issue is still open on GitHub.
 - **Open player reports, waiting on files:**
   - Workshop material mods: a carbon mod comes out streaked; "CS MP Alcantara" on 3D
     moldings is invisible. Need the report/.car and the mod names.

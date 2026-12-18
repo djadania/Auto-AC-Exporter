@@ -29,6 +29,7 @@ sys.path.insert(0, HERE)
 ROOT = os.path.join(HERE, os.pardir, 'acExporter')
 HEADER = os.path.join(ROOT, 'Include', 'AuCarExport.h')
 WRITER = os.path.join(ROOT, 'acExporter', 'Kn5Writer.cpp')
+MANAGER = os.path.join(ROOT, 'acExporter', 'ExportManager.cpp')
 PLUGINS = ('C:/Program Files (x86)/Steam/steamapps/common/Automation/UE427/AutomationGame/'
            'Content/ExportPlugins')
 
@@ -119,8 +120,11 @@ def main():
     level = float(re.search(r'const float level = ([0-9.]+)f;', block).group(1))
     check('(model.materials[i].emissiveTint & 0xFFFFFFu) != 0u' in block,
           "Automation's emissive tint decides, rather than the material's name")
-    check('emissive3[0] = (float)((tint >> 16) & 0xFF) / 255.0f * level;' in block,
+    check('emissive3[0] = (float)((tint >> 16) & 0xFF) / 255.0f * level * strength;' in block,
           'and it glows in its own colour, channel by channel')
+    check('GetEmmissiveMultiplier' in io.open(MANAGER, encoding='utf-8-sig').read()
+          and 'emissiveMultiplier > 0.0f' in block and ': 8.0f;' in block,
+          "at Automation's own strength (SDK 32): zero is off, clamped at 8x")
     check('colourSlot && pad >= 2 && pad <= 4 ? emissive3[pad - 2]' in w,
           'written into the vec3 slot, which is the only one AC reads a colour from')
     check('tellTale' in block and '0.06f' in block,

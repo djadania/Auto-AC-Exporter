@@ -138,6 +138,18 @@ def main():
         check(a is not None and b is not None and a.group(1) == b.group(1),
               '%s is untouched by the grip figure (%s)' % (key, a.group(1) if a else 'missing'))
 
+    print()
+    print('the rim size, in AC\'s convention')
+
+    #: AC writes RIM_RADIUS one inch over nominal ("use 1 inch more than nominal", in Kunos'
+    #: own files) and whatever reads it back takes the inch off - written at nominal, an
+    #: 18 inch wheel was shown as 17 (player report, 2026-12-04). The stub's wheels are 17s.
+    rims = re.findall(r'^RIM_RADIUS=([0-9.]+)', low, re.M)
+    check(bool(rims) and all(abs(float(r) - 18 * 0.0254 / 2) < 1e-4 for r in rims),
+          'a 17 inch wheel goes in as RIM_RADIUS 0.2286 (17 + 1 inch) - got %s' % rims)
+    shown = [round(float(r) * 2 / 0.0254 - 1) for r in rims]
+    check(bool(shown) and set(shown) == {17}, 'and reads back as 17 inches - %s' % shown)
+
     print('\n%s' % ('all checks passed' if bad == 0 else 'FAILED %d check(s)' % bad))
     return 1 if bad else 0
 

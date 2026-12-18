@@ -27,6 +27,7 @@ import carlibrary
 import enginesim
 import enginesound
 import evsound
+import grippanel
 import esrecord
 import packagecar
 import paths
@@ -1050,6 +1051,10 @@ def main():
     tab = side.add('Engine sound', lambda p: EngineSoundTab(p, settings, root))
     pack = side.add('Package car', lambda p: PackageTab(p, settings, root))
 
+    #: Automation's grip figures run lower than AC's own cars' (measured 2026-12-04); the export
+    #: keeps Automation's number and this turns it up or down per car without a re-export.
+    grip = side.add('Tyre grip', lambda p: grippanel.GripTab(p, settings, root, title=APP))
+
     #: the picker drives the tab's own path box rather than replacing it, so a car that
     #: lives somewhere the scan does not reach can still be typed in by hand
     def car_picked(car):
@@ -1061,6 +1066,7 @@ def main():
 
     picker.on_change(car_picked)
     picker.on_change(lambda car: pack.car.var.set(car.path))
+    picker.on_change(lambda car: grip.set_car(car.path))
     tab.picker = picker
 
     #: RETIRED 2026-09-01. Flames moved into AC itself as a CSP Lua app - the source is

@@ -42,6 +42,7 @@ SUITES = [
     ('settings survive a bad file', 'test_settings.py'),
     ('prop markers', 'test_propmarkers.py'),
     ('updater', 'test_updater.py'),
+    ('tyre grip adjustment', 'test_gripadjust.py'),
 ]
 
 

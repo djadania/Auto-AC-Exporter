@@ -7924,7 +7924,13 @@ local function TyreAxleBlock(out, label, base, opts)
 	--
 	--The sidewall is therefore slightly generous - 40 mm against a measured 35 on a small car,
 	--because the tyre radius IS measured. That is the lesser fault.
-	out[#out + 1] = string.format("RIM_RADIUS=%.4f", opts.rimRadius)
+	--
+	--WRITTEN AS NOMINAL PLUS ONE INCH, AC's own convention. Kunos' files say so beside the key
+	--("use 1 inch more than nominal"; the SDK's example writes 13 inch rims as 14) and the
+	--unpacked stock cars follow it - the M4's 19 inch wheels go in as 20. Whatever reads the size
+	--back takes the inch off again, so a nominal 18 written as 18 was shown as a 17 inch wheel
+	--(player report, 2026-12-04). opts.rimRadius stays nominal for the wheel's inertia.
+	out[#out + 1] = string.format("RIM_RADIUS=%.4f", opts.rimRadius + 0.0254 * 0.5)
 	out[#out + 1] = "ANGULAR_INERTIA=" .. opts.inertia
 	out[#out + 1] = string.format("FZ0=%.0f", opts.fz0)
 	out[#out + 1] = string.format("DX_REF=%.4f", opts.gripLong)
@@ -8102,8 +8108,8 @@ function CACExporter.BuildTyresIni(CarCalculator)
 
 	-- Widths are millimetres and rim sizes inches. The radii are already metres, and the
 	-- fallback from the overall diameter reproduces them exactly when they are missing.
-	-- RIM_RADIUS goes in at nominal: one Kunos file suggests adding an inch, but the
-	-- other stock cars of this size all use nominal, so nominal it is.
+	-- These radii are NOMINAL, as the wheel's inertia wants them; the RIM_RADIUS line adds
+	-- AC's extra inch when it writes them (see TyreAxleBlock).
 	local frontWidthMm = NumberOr(Sub(frontDetails, "Width"), 205)
 	local rearWidthMm = NumberOr(Sub(rearDetails, "Width"), 205)
 

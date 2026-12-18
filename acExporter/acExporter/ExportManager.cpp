@@ -4,6 +4,7 @@
 ************************************************** */
 
 #include "stdafx.h"
+#include <unordered_map>
 #include "Version.h"
 #include <Shlobj.h>
 #include <fstream>
@@ -164,6 +165,47 @@ AuExpManager::AuExpManager()
 
 }
 
+//THE CAR'S FOLDER NAME, from the Folder Name setting or the car name. One function because two
+//places need the same answer: the export itself, and GetDialogData asking beforehand whether
+//that folder already exists. If they ever disagreed, the overwrite warning would be about a
+//different folder from the one written.
+std::wstring AuExpManager::FolderNameFor(const AuCarExpCarData* carData)
+{
+	std::wstring folderName;
+
+	//GetStringData indexes an unchecked array
+	if (carData->GetStringDataCount() >= ExporterStringData_Count)
+	{
+		folderName = carData->GetStringData(ExporterStringData_FolderName)->Value;
+	}
+
+	//The car name is the fallback, but it holds only the platform and trim - the company
+	//name reaches a plugin solely through a [PlayerName] wildcard in the settings above
+	if (folderName.empty())
+	{
+		folderName = carData->GetCarName();
+	}
+
+	for (size_t i = 0; i < folderName.size(); i++)
+	{
+		if (folderName[i] < 0x20 || wcschr(L"\\/:*?\"<>|", folderName[i]) != nullptr)
+		{
+			folderName[i] = L'_';
+		}
+	}
+
+	//NO SPACE OR DOT AT EITHER END. Windows drops trailing ones when it creates the folder, but
+	//this string keeps them - so every later path ran through a folder that does not exist,
+	//and the sound bank was named for a car ID AC would never ask for. A trim named "Sport "
+	//or a [TrimName] wildcard on an empty trim was enough. Accented and non-Latin letters are
+	//left alone: every file call here is wide, and the text files are written as UTF-8.
+	const size_t first = folderName.find_first_not_of(L" .");
+	const size_t last = folderName.find_last_not_of(L" .");
+
+	return first == std::wstring::npos ? std::wstring(L"Automation car")
+		: folderName.substr(first, last - first + 1);
+}
+
 AuCarExpErrorCode AuExpManager::Init(const AuCarExpCarData* carData)
 {
 	
@@ -176,8 +218,6 @@ AuCarExpErrorCode AuExpManager::Init(const AuCarExpCarData* carData)
 
 	//GetStringData indexes an unchecked array, so make sure Automation actually gave us
 	//every field we asked for before touching any of them
-	std::wstring folderName;
-
 	if (carData->GetStringDataCount() >= ExporterStringData_Count)
 	{
 		m_Brand = carData->GetStringData(ExporterStringData_Brand)->Value;
@@ -242,7 +282,6 @@ AuCarExpErrorCode AuExpManager::Init(const AuCarExpCarData* carData)
 				}
 			}
 		}
-		folderName = carData->GetStringData(ExporterStringData_FolderName)->Value;
 	}
 
 	//Same guard for the checkboxes. Left at their defaults if Automation hands over fewer
@@ -263,23 +302,10 @@ AuCarExpErrorCode AuExpManager::Init(const AuCarExpCarData* carData)
 		m_MetalInPaintShop = carData->GetBoolData(ExporterBoolData_MetalInPaintShop)->Value;
 	}
 
-	//The car name is the fallback, but it holds only the platform and trim - the company
-	//name reaches a plugin solely through a [PlayerName] wildcard in the settings above
-	if (folderName.empty())
-	{
-		folderName = m_CarName;
-	}
-
-	for (size_t i = 0; i < folderName.size(); i++)
-	{
-		if (wcschr(L"\\/:*?\"<>|", folderName[i]) != nullptr)
-		{
-			folderName[i] = L'_';
-		}
-	}
+	m_HighResolution = carData->IsHighResolution();
 
 	m_ExportDirectory += L"\\";
-	m_ExportDirectory += folderName;
+	m_ExportDirectory += FolderNameFor(carData);
 
 	//ensure target directory exists:
 	DWORD att = GetFileAttributes(m_ExportDirectory.c_str());
@@ -1856,8 +1882,10 @@ std::string AuExpManager::ResolveGeometryTokens(const std::string& text) const
 		const float lift = m_Geometry.groundKnown ? -m_Geometry.groundY : 0.0f;
 
 		values["BONNET_X"] = number(m_BonnetCam.x * toMetres);
-		values["BONNET_Y"] = number(m_BonnetCam.y * toMetres + lift + m_CameraDatumFix);
-		values["BONNET_Z"] = number(m_BonnetCam.z * toMetres + m_Geometry.bodyShiftZ);
+		float tiltY = 0.0f, tiltZ = 0.0f;
+		AlignmentPitchShift(m_BonnetCam, tiltY, tiltZ);
+		values["BONNET_Y"] = number(m_BonnetCam.y * toMetres + lift + m_CameraDatumFix + tiltY);
+		values["BONNET_Z"] = number(m_BonnetCam.z * toMetres + m_Geometry.bodyShiftZ + tiltZ);
 		m_BonnetCamFromEye = false;
 	}
 	else if (m_Geometry.driverEyeZ != 0.0f || m_Geometry.driverEyeY != 0.0f)
@@ -6053,11 +6081,33 @@ int AuExpManager::MirrorOfMesh(int mesh) const
 	return (best >= 0 && bestDistance < 1.0f) ? best : -1;
 }
 
+//What the alignment's pitch does to one fixture-list point (centimetres, y up, z forward), in
+//metres. The vertical offset at the origin is not in it - that is m_AlignmentResidual, which the
+//camera fix already weighs against the body offset - only the turn, and the fore-and-aft offset
+//that comes with the turn. Zero on a level car, so nothing that was right moves.
+void AuExpManager::AlignmentPitchShift(const AuCarExpVector& p, float& dy, float& dz) const
+{
+	dy = 0.0f;
+	dz = 0.0f;
+
+	if (!m_AlignmentByPosition || fabsf(m_AlignmentPitch) < 0.2f * 3.14159265f / 180.0f)
+	{
+		return;
+	}
+
+	const float c = cosf(m_AlignmentPitch), s = sinf(m_AlignmentPitch);
+
+	dy = (p.z * s + p.y * c - p.y) * 0.01f;
+	dz = (p.z * c - p.y * s + m_AlignmentAlong - p.z) * 0.01f;
+}
+
 void AuExpManager::BuildFixtureAlignment()
 {
 	m_FixtureAlignment.clear();
 	m_AlignmentByPosition = false;
 	m_AlignmentResidual = 0.0f;
+	m_AlignmentPitch = 0.0f;
+	m_AlignmentAlong = 0.0f;
 	m_AlignmentPlaces = 0;
 	m_AlignmentListHasPositions = false;
 
@@ -6188,34 +6238,126 @@ void AuExpManager::BuildFixtureAlignment()
 			place.push_back(&it->second);
 		}
 
-		//The commonest vertical difference among pairs that already line up in the other two.
-		std::map<int, int> tally;
+		//THE LIST CAN ALSO COME OVER TILTED. Reported 2026-12-17: none of a car's moving fixtures
+		//moved - its active wing included - and the report said 1 of 193 positions resolved, at a
+		//datum of -32.9 cm where every other car reads +2 to +46. That car carries 2.1 degrees of
+		//rake (rear tyres 10 cm bigger in radius), and its fixture list arrives in the RAKED frame
+		//while the meshes arrive level: the fore-and-aft gap between pairs grew with height and
+		//the vertical gap with length (2.0 cm and 24.2 cm at one end, 5.8 cm and 21.5 cm at the
+		//wing). A shift alone cannot line that up, and the old tally - which only counted pairs
+		//within 2 mm fore and aft - found nothing real to count.
+		//
+		//So the vote is over the whole rigid transform in the side plane: a pitch, then the
+		//commonest fore-and-aft and vertical offsets among pairs that agree sideways (which pitch
+		//does not touch). Searched coarse then fine, from level outwards, so a level car keeps
+		//pitch 0 unless a tilt wins outright. Checked offline on the reports' own lists: that car
+		//2.25 degrees and 185 of 193; a level car of the same day 0.05 degrees and 75 of 75.
+		struct Candidate
+		{
+			size_t f, k;
+		};
+
+		std::vector<Candidate> candidates;
 
 		for (size_t f = 0; f < list.size(); f++)
 		{
 			for (size_t k = 0; k < place.size(); k++)
 			{
-				if (fabsf(place[k]->x - list[f].x) < 0.2f
-					&& fabsf(place[k]->z - list[f].y) < 0.2f)
+				if (fabsf(place[k]->x - list[f].x) < 0.2f)
 				{
-					tally[(int)floorf((place[k]->y - list[f].z) * 10.0f + 0.5f)]++;
+					candidates.push_back({ f, k });
 				}
 			}
 		}
 
-		float lift = 0.0f;
+		float pitch = 0.0f, lift = 0.0f, along = 0.0f;
 		int most = 0;
 
-		for (std::map<int, int>::const_iterator t = tally.begin(); t != tally.end(); ++t)
+		auto vote = [&](float tryPitch)
 		{
-			if (t->second > most)
+			const float c = cosf(tryPitch), s = sinf(tryPitch);
+			std::unordered_map<unsigned long long, int> tally;
+			tally.reserve(candidates.size());
+
+			for (size_t i = 0; i < candidates.size(); i++)
 			{
-				most = t->second;
-				lift = t->first * 0.1f;
+				const AlignEntry& e = list[candidates[i].f];
+				const MeshPlace& m = *place[candidates[i].k];
+				const long long a = (long long)floorf((m.z - (e.y * c - e.z * s)) * 2.0f + 0.5f);
+				const long long b = (long long)floorf((m.y - (e.y * s + e.z * c)) * 2.0f + 0.5f);
+				const int n = ++tally[((unsigned long long)(a & 0xFFFFFFFFLL) << 32)
+					| (unsigned long long)(b & 0xFFFFFFFFLL)];
+
+				if (n > most)
+				{
+					most = n;
+					pitch = tryPitch;
+					along = (float)a * 0.5f;
+					lift = (float)b * 0.5f;
+				}
+			}
+		};
+
+		const float DEGREE = 3.14159265f / 180.0f;
+
+		//0, +0.25, -0.25, +0.5 ... out to 6 degrees, then 0.05 steps around the winner
+		for (int s = 0; s <= 48; s++)
+		{
+			vote((float)(((s + 1) / 2) * ((s & 1) ? 1 : -1)) * 0.25f * DEGREE);
+		}
+
+		const float coarse = pitch;
+
+		for (int s = 1; s <= 8; s++)
+		{
+			vote(coarse + (float)(((s + 1) / 2) * ((s & 1) ? 1 : -1)) * 0.05f * DEGREE);
+		}
+
+		//The bins are half a centimetre; the winning bin's own pairs say where in it the
+		//offsets really are, which is what the old 1 mm tally gave a level car.
+		{
+			const float c = cosf(pitch), s = sinf(pitch);
+			double sumA = 0.0, sumB = 0.0;
+			int n = 0;
+
+			for (size_t i = 0; i < candidates.size(); i++)
+			{
+				const AlignEntry& e = list[candidates[i].f];
+				const MeshPlace& m = *place[candidates[i].k];
+				const float a = m.z - (e.y * c - e.z * s);
+				const float b = m.y - (e.y * s + e.z * c);
+
+				if (fabsf(a - along) <= 0.25f && fabsf(b - lift) <= 0.25f)
+				{
+					sumA += a;
+					sumB += b;
+					n++;
+				}
+			}
+
+			if (n > 0)
+			{
+				along = (float)(sumA / n);
+				lift = (float)(sumB / n);
 			}
 		}
 
 		m_AlignmentResidual = lift;
+		m_AlignmentPitch = pitch;
+		m_AlignmentAlong = along;
+
+		//Every list entry carried into the meshes' frame once, for both passes below
+		std::vector<float> listL(list.size()), listV(list.size());
+
+		{
+			const float c = cosf(pitch), s = sinf(pitch);
+
+			for (size_t f = 0; f < list.size(); f++)
+			{
+				listL[f] = list[f].y * c - list[f].z * s + along;
+				listV[f] = list[f].y * s + list[f].z * c + lift;
+			}
+		}
 
 		const size_t F = list.size();
 		const size_t M = place.size();
@@ -6228,8 +6370,8 @@ void AuExpManager::BuildFixtureAlignment()
 			for (size_t k = 0; k < M; k++)
 			{
 				if (fabsf(place[k]->x - list[f].x) < TOLERANCE
-					&& fabsf(place[k]->z - list[f].y) < TOLERANCE
-					&& fabsf(place[k]->y - lift - list[f].z) < TOLERANCE)
+					&& fabsf(place[k]->z - listL[f]) < TOLERANCE
+					&& fabsf(place[k]->y - listV[f]) < TOLERANCE)
 				{
 					fits[f * M + k] = 1;
 				}
@@ -6331,8 +6473,8 @@ void AuExpManager::BuildFixtureAlignment()
 				}
 
 				const float dx = fabsf(place[ki]->x - list[fi].x);
-				const float dy = fabsf(place[ki]->z - list[fi].y);
-				const float dz = fabsf(place[ki]->y - lift - list[fi].z);
+				const float dy = fabsf(place[ki]->z - listL[fi]);
+				const float dz = fabsf(place[ki]->y - listV[fi]);
 				const float d = dx > dy ? (dx > dz ? dx : dz) : (dy > dz ? dy : dz);
 
 				if (d < bestDistance)
@@ -9902,7 +10044,7 @@ void AuExpManager::CaptureExhaustTip(const AuCarExpMesh* mesh,
 //The LAST point is the tailpipe exit: the array runs along the line from the manifold back.
 //One call per line, so a car with two systems gives two tips, which is the same shape the
 //fixture path produces and needs no special casing downstream.
-void AuExpManager::CaptureExhaustPath(const AuCarExpArray<AuCarExpVector>& points)
+void AuExpManager::CaptureExhaustPath(const AuCarExpArray<AuCarExpVector>& points, bool endsInOutlet)
 {
 	if (points.GetCount() == 0)
 	{
@@ -9964,6 +10106,7 @@ void AuExpManager::CaptureExhaustPath(const AuCarExpArray<AuCarExpVector>& point
 	}
 
 	m_ExhaustPaths.push_back(path);
+	m_ExhaustPathOutlet.push_back(endsInOutlet);
 }
 
 
@@ -9990,6 +10133,32 @@ void AuExpManager::CaptureExhaustPath(const AuCarExpArray<AuCarExpVector>& point
 void AuExpManager::DropExhaustPathsEndingInsideTheSystem()
 {
 	const float MARGIN = 0.30f;
+
+	//AUTOMATION SAYS SO NOW. Since SDK interface 32 every line comes with endsInOutlet: false
+	//when it converges into another line instead of reaching a tip. That is the exact question
+	//the geometry below was guessing at, so its answer wins. The guess stays for the one case
+	//the flag cannot help - every line saying it has no outlet - because a car with pipes and
+	//no flames is worse than a misplaced one.
+	if (m_ExhaustPathOutlet.size() == m_ExhaustPathTips.size() && !m_ExhaustPathTips.empty())
+	{
+		std::vector<AeroDevice> outlets;
+
+		for (size_t i = 0; i < m_ExhaustPathTips.size(); i++)
+		{
+			if (m_ExhaustPathOutlet[i])
+			{
+				outlets.push_back(m_ExhaustPathTips[i]);
+			}
+		}
+
+		if (!outlets.empty())
+		{
+			m_ExhaustPathsDropped = (int)(m_ExhaustPathTips.size() - outlets.size());
+			m_ExhaustDroppedByFlag = true;
+			m_ExhaustPathTips = outlets;
+			return;
+		}
+	}
 
 	if (m_ExhaustPathTips.size() < 2 ||
 		m_ExhaustPaths.size() != m_ExhaustPathTips.size())
@@ -12385,14 +12554,40 @@ void AuExpManager::WriteLightsIni()
 //  described the wrong way round, and why the rear wheel sat out of its arch.
 float AuExpManager::RakeHeight() const
 {
-	float height = m_RakeSliderHeight;
+	return m_RakeSliderHeight + TyreRakeHeight();
+}
 
-	if (m_Geometry.wheelRadiusRear > 0.10f && m_Geometry.wheelRadiusFront > 0.10f)
+
+//THE TYRES' SHARE OF THE RAKE: how much higher the ground under the front tyre sits than the
+//ground under the rear one, in the body's own frame. That is the tilt the body needs for both to
+//touch a flat road.
+//
+//IT USED TO BE THE RADIUS DIFFERENCE, on the truck's evidence that Automation hands its hubs over
+//level whatever the tyres. That is not always so. Reported 2026-12-17 on a car with rear tyres
+//9.75 cm bigger in radius: its rear hubs came over 9.74 cm HIGHER, so both tyres already met the
+//same ground with the body level - and the exporter added the 9.75 cm again as 2.1 degrees of
+//nose-down, burying the rear wheels in the body. A second car from the same builder did the
+//same. The R271 (15 mm bigger rear tyres, hubs 3 mm apart) and the truck are the level-hub case,
+//and the ground difference gives them what the radius difference did.
+//
+//Only when the tyres really differ. On matched tyres the hubs disagree by 2 to 7 mm on most cars
+//- noise the old rule ignored, on cars confirmed level in game - so those keep a share of zero.
+float AuExpManager::TyreRakeHeight() const
+{
+	const float front = m_Geometry.wheelRadiusFront, rear = m_Geometry.wheelRadiusRear;
+
+	if (!(rear > 0.10f && front > 0.10f) || fabsf(rear - front) < 0.005f)
 	{
-		height += m_Geometry.wheelRadiusRear - m_Geometry.wheelRadiusFront;
+		return 0.0f;
 	}
 
-	return height;
+	if (m_WheelMatrixKnown[0] && m_WheelMatrixKnown[1]
+		&& m_TyreMatrix[0][1] != 0.0f && m_TyreMatrix[1][1] != 0.0f)
+	{
+		return (m_TyreMatrix[0][1] - front) - (m_TyreMatrix[1][1] - rear);
+	}
+
+	return rear - front;
 }
 
 
@@ -15826,6 +16021,7 @@ void AuExpManager::CaptureMesh(const AuCarExpMesh* mesh, const char* namePrefix)
 				entry.rawTint = material->GetTint();
 				entry.secondaryTint = material->GetSecondaryTint();
 				entry.emissiveTint = material->GetEmmissiveTint();
+				entry.emissiveMultiplier = material->GetEmmissiveMultiplier();
 
 				//THE PAINT'S OWN GLOSS, per material and with no matching involved. The script
 				//carries each paint's `Base Shininess` keyed by colour, which is the only route
@@ -17061,6 +17257,13 @@ void AuExpManager::SavePlaceholderModel()
 			m_CameraDatumFix = fix;
 			m_Geometry.driverEyeY += fix;
 		}
+
+		//AND THE TILT, on a car whose list comes over raked against its meshes. Not gated on the
+		//threshold above: a body offset can cancel a shift, never a turn.
+		float dy = 0.0f, dz = 0.0f;
+		AlignmentPitchShift(m_DriverCam, dy, dz);
+		m_Geometry.driverEyeY += dy;
+		m_Geometry.driverEyeZ += dz;
 	}
 
 	//Told to the writer rather than re-derived there: an empty wheel list means two
@@ -17598,10 +17801,11 @@ void AuExpManager::SavePlaceholderModel()
 
 			if (m_AlignmentByPosition)
 			{
-				wchar_t how[160];
+				wchar_t how[256];
 				swprintf_s(how,
-					L" - matched on WHERE THEY SIT, keeping both lists in order (vertical datum differs by %.1f cm)\n",
-					m_AlignmentResidual);
+					L" - matched on WHERE THEY SIT, keeping both lists in order (vertical datum differs by %.1f cm"
+					L", list tilted %.2f deg against the meshes, %.1f cm fore and aft)\n",
+					m_AlignmentResidual, m_AlignmentPitch * 180.0f / 3.14159265f, m_AlignmentAlong);
 				report << how;
 			}
 			else
@@ -17983,15 +18187,18 @@ void AuExpManager::SavePlaceholderModel()
 				if (m_ExhaustPathsDropped > 0)
 				{
 					report << L"    " << m_ExhaustPathsDropped
-						<< L" path(s) dropped: another pipe carried on past them, so they"
-						<< L" ended at a junction rather than at an opening\n";
+						<< (m_ExhaustDroppedByFlag
+							? L" path(s) dropped: Automation says they join another line rather"
+							  L" than reach a tip\n"
+							: L" path(s) dropped: another pipe carried on past them, so they"
+							  L" ended at a junction rather than at an opening\n");
 				}
 
 				report << m_FlameNote;
 			}
 
-			report << L"  InitSteamData called by Automation: "
-				<< (m_SteamInit ? L"yes" : L"no") << L"\n";
+			report << L"  Automation high resolution export: "
+				<< (m_HighResolution ? L"yes" : L"no") << L"\n";
 
 			report << L"  engine samples offered by Automation: " << m_SamplesOffered
 				<< L" (" << m_SampleLayout.c_str() << L")";
@@ -18769,9 +18976,10 @@ void AuExpManager::SavePlaceholderModel()
 				report << L"  rake sliders: front " << m_RakeFront << L"  rear "
 					<< m_RakeRear << L"  difference " << (m_RakeRear - m_RakeFront) << L"\n";
 				report << L"  rake applied: slider " << m_RakeSliderHeight
-					<< L" m + tyre " << (m_Geometry.wheelRadiusRear
-						- m_Geometry.wheelRadiusFront)
-					<< L" m = " << (m_RakeApplied * 57.29578f) << L" deg nose down\n";
+					<< L" m + tyre " << TyreRakeHeight()
+					<< L" m (ground under the front tyre less ground under the rear; radii differ by "
+					<< (m_Geometry.wheelRadiusRear - m_Geometry.wheelRadiusFront)
+					<< L" m) = " << (m_RakeApplied * 57.29578f) << L" deg nose down\n";
 			}
 
 			if (m_Geometry.groundKnown)

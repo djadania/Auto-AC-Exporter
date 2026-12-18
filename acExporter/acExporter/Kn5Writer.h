@@ -533,6 +533,9 @@ public:
 		unsigned int secondaryTint = 0;
 		unsigned int emissiveTint = 0;
 
+		//How strongly it glows, as Automation scales it (SDK interface 32). 1 is plain.
+		float emissiveMultiplier = 1.0f;
+
 		//Straight off the SDK, for the report - paint materials may not want their tint
 		//used as a colour at all
 		bool isPaint = false;

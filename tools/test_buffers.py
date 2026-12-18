@@ -108,7 +108,7 @@ def field_sizes():
         texts.append(io.open(SDK, encoding='utf-8-sig', errors='replace').read())
     for text in texts:
         consts = {m.group(1): int(m.group(2)) for m in
-                  re.finditer(r'const\s+unsigned\s+int\s+(\w+)\s*=\s*(\d+)\s*;', text)}
+                  re.finditer(r'const(?:expr)?\s+unsigned\s+int\s+(\w+)\s*=\s*(\d+)\s*;', text)}
         for m in re.finditer(r'\b(?:TCHAR|wchar_t|char)\s+(\w+)\[(\w+)\s*(?:\+\s*(\d+))?\]', text):
             base = int(m.group(2)) if m.group(2).isdigit() else consts.get(m.group(2))
             if base is not None:

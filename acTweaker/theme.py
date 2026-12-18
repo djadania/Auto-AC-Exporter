@@ -124,6 +124,11 @@ def apply(root):
     root.option_add('*TCombobox*Listbox.selectForeground', TEXT)
     root.option_add('*TCombobox*Listbox.font', FONT)
 
+    #: Sliders: clam draws the trough and the handle light grey, which glares on this ground.
+    style.configure('Horizontal.TScale', background=ACCENT_DIM, troughcolor=RAISED,
+                    bordercolor=LINE, lightcolor=ACCENT_DIM, darkcolor=ACCENT_DIM)
+    style.map('Horizontal.TScale', background=[('active', ACCENT), ('disabled', RAISED)])
+
     #: Radio buttons draw their indicator light by default; the text already follows '.'.
     style.configure('TRadiobutton', background=GROUND, foreground=TEXT,
                     indicatorbackground=RAISED, indicatorforeground=ACCENT)
